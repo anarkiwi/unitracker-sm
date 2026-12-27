@@ -25,6 +25,8 @@ fit(table, clock=985248)        # a pitch table's reference pitch, first row and
   parts of a tracker are written with them.
 - [From a lift](docs/lift.md): what deity-informant's state view gives of a machine and
   what it does not.
+- [The players worked on](docs/corpus.md): how the most complex players of the lift
+  archive are chosen, and the list.
 
 ## Tests
 
