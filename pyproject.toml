@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unitracker-sm"
+version = "0.1.0"
+description = "Event-driven state machines of tracker players as tables, cells and rules"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["lark>=1.2", "numpy>=1.26", "tqdm>=4.66"]
+
+[project.optional-dependencies]
+dev = ["black", "pylint", "pysayme", "pytest", "pytest-cov", "pytest-xdist"]
+
+[tool.setuptools.packages.find]
+include = ["unitracker_sm*"]
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.black]
+line-length = 120
+target-version = ["py312"]
+
+[tool.pysayme]
+roots = ["unitracker_sm", "tests"]
+behaviour = true
+vectorize = true
+strict-roots = true
+strict-reasons = true

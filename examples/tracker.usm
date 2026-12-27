@@ -1,0 +1,40 @@
+# A whole tracker player. Song data (order, grid, prog) is bound by the loader.
+
+table pitch = tet(440, 985248, 0, 96)   # row n is semitone n, 69 the A at 440 Hz
+table order(grid shift)                 # which grid row each lane plays next, and how far up
+table grid(note hold prog)              # a note, the rows it lasts beyond its own, its program
+table prog(wave shift next)             # a waveform, semitones up, the row after
+
+cell speed
+cell tick
+cell song[3]
+cell row[3]
+cell left[3]
+cell note[3]
+cell shift[3]
+cell pc[3]
+cell freq[3]:16
+cell freq_hi[3] @ 0xD401 + 7 * v
+cell freq_lo[3] @ 0xD400 + 7 * v
+cell ctrl[3] @ 0xD404 + 7 * v
+
+on init: speed = 1; !next[0]; !next[1]; !next[2]
+on frame: !tempo; !prog[0]; !prog[1]; !prog[2]
+
+# tempo: a row lasts its own frame and `speed` more
+on tempo if tick == 0: tick = speed; !row[0]; !row[1]; !row[2]
+on tempo: tick = tick - 1
+
+# the grid: a row is read when the note before it has run out
+on row if left == 0: !read
+on row: left = left - 1
+on read if grid[row].note == 0xFF: !next; !read
+on read: note = grid[row].note; left = grid[row].hold; pc = grid[row].prog; row = row + 1
+
+# the order: the end of a stretch of the grid starts the next one, the list round again
+on next if order[song].grid == 0xFF: song = 0; !next
+on next: row = order[song].grid; shift = order[song].shift; song = song + 1
+
+# a program: one row a frame, each naming the next
+on prog: ctrl = prog[pc].wave; freq = pitch[note + shift + prog[pc].shift]; !out
+on out: freq_hi = freq >> 8; freq_lo = freq; pc = prog[pc].next

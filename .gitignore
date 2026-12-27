@@ -1,0 +1,7 @@
+.claude/
+.agent-tmp/
+.coverage
+__pycache__/
+*.egg-info/
+build/
+out/
