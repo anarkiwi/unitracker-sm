@@ -1,37 +1,40 @@
 # The players worked on
 
 [corpus/players.json](../corpus/players.json) lists the players a representation is tried
-against: the most complex machines of gravity-inversion's lift archive, one lift a player.
+against: the most complex machines of a gravity-inversion run of lifts, one lift a player.
 
-    python -m unitracker_sm.corpus ROOT RESULTS -o corpus/players.json --fronts 2
+    python -m unitracker_sm.corpus RUN STACK CATALOG -o corpus/players.json
 
-`ROOT` is the directory the archive's keys are under and `RESULTS` its `results.sqlite`. The
-archive is read and never written.
+`RUN` holds `results.sqlite` and `lifts/STACK/CASE`, and `CATALOG` names each case's path and
+family. The run is read and never written.
 
 ## Choice
 
-1. **Lifts that are evidence.** Only a lift whose replay wrote what the original did
-   (`replay.outcome` `ok`) is taken, and of those only one with memory evidence
-   (`lift.memory.json`): `unmeasured` counts the rest.
+1. **Lifts that are evidence.** Only a lift whose replay wrote what the original did is taken.
+   One with no view of its state (`no view`: a lift of an interrupt) or an empty one
+   (`empty view`) has nothing to measure and is counted, not chosen.
 2. **Measures.** Each counts one thing a machine of the lift must hold, so a player is complex
    by what the representation has to carry and not by the size of its code:
 
    | Measure | Counts | Component |
    | --- | --- | --- |
-   | `cells` | sets of addresses one site reaches that the player both stores and loads, a voice's bytes one set | cells |
+   | `cursors`, `counters`, `movers`, `held` | state by the role deity-informant gives it (`movers` an accumulator or sweep, `held` a flag or latch), a voice's bytes once and a word once | cells |
    | `streams` | sets of targets its pointers read | tables read at a cursor |
-   | `tables` | pairs of byte tables read as words | tables |
    | `rules` | decisions of the C, lizard's cyclomatic complexity less one a function | rules |
    | `patches` | bytes of its own code it stores | rules chosen by a stored value |
 
 3. **One lift a player.** A family's lift is the one of the highest mean rank over the
    measures among all lifts, since a player's songs share its machine.
 4. **Fronts.** A player is on front 0 where no other has as much of every measure and more of
-   one, on front 1 where only players of front 0 have, and so on. No measure is weighed against
-   another. The list keeps the first two fronts.
+   one, on front 1 where only players of front 0 have, and so on (`--fronts` keeps more than
+   the first). No measure is weighed against another.
 
-Each row has the case's key in the archive, the family, the path in HVSC, whether the lift is of
-an interrupt, the front and the measures. It holds no byte of a tune.
+Each row has the case's key in the run, the family, the path in HVSC, the front and the
+measures. It holds no byte of a tune.
 
-The archive was lifted by an earlier deity-informant than the one that says what a call does
-to its state, so a player chosen here is lifted again before its machine is read.
+## What the measures show of the view
+
+A player that reads streams and has no cursor is one whose positions are pointers, which the
+state view names latches: the value a pointer loads has no source in it
+([from a lift](lift.md)). Such a player is under-counted in `cursors` and over-counted in
+`held`, and its streams are the measure to go by.
