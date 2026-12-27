@@ -26,6 +26,7 @@ own harness, `cgen/harness.c`, which records its device writes.
 | a table of pointers | a table of offsets, the name chosen by the row |
 | a local variable, a parameter, a returned value | a cell |
 | the first parameter a function never stores to | the lane the function's trigger is raised in |
+| another such parameter of a function called at one place | what is passed there, where that is a number or a variable that fits it |
 | a device register | a lane of the cell `io`, its address the lane |
 | a function | a trigger of its name |
 | a call | the cells of the parameters stored, then the trigger raised |

@@ -181,6 +181,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         self.storage, self.found = views(self.unit, case)
         self.fields, self.params, self.cells, self.tables, self.rules = {}, {}, {IO: "[65536] @ v"}, {}, {}
         self.data, self.fn, self.fresh, self.consts, self.pointers, self.lane = {}, "", count(), {}, {}, {}
+        self.kept, self.locals, self.bound = {}, {}, {}
         self.sizes = {name: (len(rows), bits // 8) for name, (rows, bits) in self.storage.items()}
         decls = [n for n in (*load(case, "lift.h").ast.ext, *self.unit.ast.ext) if isinstance(n, c_ast.Decl)]
         for node in decls:
@@ -209,12 +210,15 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         for node in defs:
             args, name = node.decl.type.args, node.decl.name
             self.params[name] = [p for p in (args.params if args else ()) if p.name]
-            kept = [p.name for p in self.params[name] if p.name not in c.writes(node.body)]
-            self.lane[name] = kept[0] if kept and name not in ENTRIES.values() else None
+            self.kept[name] = [p.name for p in self.params[name] if p.name not in c.writes(node.body)]
+            self.lane[name] = self.kept[name][0] if self.kept[name] and name not in ENTRIES.values() else None
+            decls = [n for n in c.walk(node.body) if isinstance(n, c_ast.Decl)]
+            self.locals[name] = {d.name: TYPES[type_of(d)][0] for d in (*self.params[name], *decls)}
+        self._bind(defs)
         for node in defs:
             self.fn = node.decl.name
             for param in self.params[self.fn]:
-                if param.name != self.lane[self.fn]:
+                if param.name != self.lane[self.fn] and (self.fn, param.name) not in self.bound:
                     self.cell(param)
             if type_of(node.decl.type) != "void":
                 self.cells[f"{self.fn}_ret"] = f":{TYPES[type_of(node.decl.type)][0]}"
@@ -222,6 +226,44 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         for trigger, entry in ENTRIES.items():
             zero = [f"{entry}_{p.name} = 0" for p in self.params[entry]]
             self.rule(trigger, None, [*zero, f"!{entry}"])
+
+    def _bind(self, defs):
+        """Take each parameter that a function called at one place never stores to as what is
+        passed there, where that is a number or a variable that fits it."""
+        sites = {}
+        for node in defs:
+            for call in c.calls(node.body):
+                sites.setdefault(c.callee(call), []).append((node.decl.name, c.arguments(call)))
+        for name, ((caller, args), *more) in sites.items():
+            for param, arg in zip(self.params.get(name, ()), () if more else args):
+                bits = self.locals[name][param.name]
+                fits = (
+                    fold(arg) < 1 << bits
+                    if isinstance(arg, c_ast.Constant)
+                    else isinstance(arg, c_ast.ID) and self.locals[caller].get(arg.name, bits + 1) <= bits
+                )
+                if fits and param.name in self.kept[name] and param.name != self.lane[name]:
+                    self.bound[name, param.name] = (caller, arg, args[: bool(self.lane[name])])
+        while True:
+            moved = [
+                key
+                for key, (caller, arg, lane) in self.bound.items()
+                if isinstance(arg, c_ast.ID) and self.var(caller, arg.name) == LANE
+                if lane and not (isinstance(lane[0], c_ast.ID) and self.var(caller, lane[0].name) == LANE)
+            ]
+            if not moved:
+                return
+            for key in moved:
+                del self.bound[key]
+
+    def var(self, fn, name):
+        """The text of variable ``name`` in function ``fn``."""
+        if name == self.lane.get(fn):
+            return LANE
+        if (fn, name) in self.bound:
+            caller, arg, _ = self.bound[fn, name]
+            return str(fold(arg)) if isinstance(arg, c_ast.Constant) else self.var(caller, arg.name)
+        return f"{fn}_{name}" if name in self.locals.get(fn, ()) else self.consts.get(name, name)
 
     def declare(self, node):
         """Take a declaration of the file: a row's fields, named constants, a table of pointers
@@ -293,12 +335,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
 
     def place(self, node, pre):
         """The reference a C lvalue is."""
-        if isinstance(node, c_ast.ID) and node.name == self.lane.get(self.fn):
-            return LANE
-        if isinstance(node, c_ast.ID):
-            local = f"{self.fn}_{node.name}"
-            return local if local in self.cells else self.consts.get(node.name, node.name)
-        return self.ref(node, pre)
+        return self.var(self.fn, node.name) if isinstance(node, c_ast.ID) else self.ref(node, pre)
 
     def call(self, node, pre):
         """Raise the function a call names, its arguments stored first."""
@@ -311,7 +348,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         else:
             given = dict(zip((p.name for p in self.params.get(name, ())), values))
             lane = given.pop(self.lane.get(name), LANE)
-            pre += [("set", f"{name}_{p}", v) for p, v in given.items()]
+            pre += [("set", f"{name}_{p}", v) for p, v in given.items() if (name, p) not in self.bound]
             bits = next((TYPES[type_of(p)][0] for p in self.params.get(name, ()) if p.name == self.lane.get(name)), 8)
             small = lane.isdecimal() or int(self.cells.get(lane, ":64")[1:]) <= bits
             pre.append(
