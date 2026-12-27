@@ -8,8 +8,12 @@ A deity-informant lift is a C program, `lift.c`, over the memory its header `lif
 `CASE` is the directory of the lift. The text of the machine is written to `player.usm` and the
 bytes it is bound to, which are the tune's, to `player.json` beside it. With `--check` the
 machine's device writes over so many frames are compared with those of the compiled C, in
-value and in order; the command fails where they differ. The compiled C is built and called
-with deity-informant's own harness.
+value and in order; the command fails where they differ.
+
+Nothing here parses or runs C itself. The C is read by
+[wayward-eagle](https://github.com/anarkiwi/wayward-eagle)'s C layer (`wayward_eagle.c.load`:
+clang's tree as pycparser's `c_ast`), and the compiled C is built and called with
+deity-informant's own harness.
 
 ## What becomes what
 
@@ -18,7 +22,7 @@ with deity-informant's own harness.
 | a name of memory the C only reads, a constant array | a table, bound to its bytes |
 | a name of memory the C stores to, a variable | a cell, a lane a byte, bound to its bytes |
 | names that share bytes | one table or cell, named as the first of them |
-| a row accessor, a pointer into a name | an index into the name's table or cell |
+| a pointer the C moves from a name (a row accessor) | an index into the table or cell of the rest of the name's storage |
 | a table of pointers | a table of offsets, the name chosen by the row |
 | a local variable, a parameter, a returned value | a cell |
 | a device register | a lane of the cell `io`, its address the lane |

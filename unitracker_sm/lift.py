@@ -11,8 +11,9 @@ import subprocess
 import tempfile
 
 import numpy as np
-from pycparser import c_ast, c_parser
+from pycparser import c_ast
 from tqdm import tqdm
+from wayward_eagle import c
 
 from .model import Machine
 
@@ -34,13 +35,6 @@ FOLD = {
 }
 #: The cell every device register is a lane of, the entries of a lift and its two triggers.
 IO, ENTRIES = "io", {"init": "tune_init", "frame": "tune_play"}
-
-
-def preprocess(text, case):
-    """C ``text`` with the macros of the lift in directory ``case`` taken."""
-    flags = ["-E", "-P", "-nostdinc", "-undef", "-D__attribute__(x)=", "-DCGEN_HOST"]
-    dirs = [f"-I{d}" for d in (INCLUDE / "shim", INCLUDE, case)]
-    return subprocess.run(["gcc", *flags, *dirs, "-xc", "-"], input=text, capture_output=True, text=True, check=True)
 
 
 def fold(node):
@@ -74,86 +68,83 @@ def type_of(node):
     return node.names[-1]
 
 
-def views(case):
-    """What the header of the lift in ``case`` names: ``({storage: bytes}, {view: (storage,
-    offset, length)})``."""
-    macros = dict(re.findall(r"^#define (\w+)(.*)", _macros(case), re.M))
-    named = [
-        m[:-4]
-        for m, body in macros.items()
-        if m.endswith("_ORG") and m[:-4] + "_LEN" in macros and re.fullmatch(r"\s*\w+", body)
-    ]
+def load(case, name="lift.c"):
+    """The C file ``name`` of the lift in directory ``case``, read by wayward-eagle's clang."""
+    return c.load(Path(case) / name, include=[INCLUDE, case], args=["-DCGEN_HOST"])
+
+
+def fixed(node, storage):
+    """``(storage, offset)`` of a C expression that is a constant pointer into ``storage``."""
+    try:
+        base, at = place(node)
+    except (KeyError, AttributeError, TypeError):
+        return None
+    return (base, at) if base in storage and 0 <= at < len(storage[base][0]) else None
+
+
+def anchors(node, storage):
+    """``(storage, offset, bare)`` of each greatest constant pointer in a tree: where it points,
+    and whether it is the storage's own name."""
+    if fixed(node, storage):
+        return {(*fixed(node, storage), isinstance(node, c_ast.ID))}
+    return set().union(*(anchors(kid, storage) for kid in c.kids(node)))
+
+
+def stores(tree, storage):
+    """The anchors the C of ``tree`` stores through, those of an index left out."""
+    through = (n.name if isinstance(n, c_ast.ArrayRef) else n for n in map(c.stored, c.walk(tree)) if n is not None)
+    return set().union(*(anchors(n, storage) for n in through))
+
+
+def header(case):
+    """``{view: (storage, offset, length)}`` of the names the header of the lift in ``case``
+    gives a place and a length."""
+    path = str(Path(case) / "lift.h")
+    macros = subprocess.run([*c.command(), "-E", "-dM", path], capture_output=True, text=True, check=True).stdout
+    bodies = dict(re.findall(r"^#define (\w+) ([^,\n]+)$", macros, re.M))
+    named = [n for n in bodies if n + "_LEN" in bodies]
     text = '#include "lift.h"\nCGEN_STORAGE\n'
-    text += "".join(f"void *at_{n} = {n}; int len_{n} = {n}_LEN;\n" for n in named)
-    decls = {
-        d.name: d.init for d in c_parser.CParser().parse(preprocess(text, case).stdout).ext if getattr(d, "init", None)
+    text += "".join(f"const void *const at_{n} = {n};\nenum {{ len_{n} = {n}_LEN }};\n" for n in named)
+    with tempfile.TemporaryDirectory() as made:
+        (Path(made) / "views.c").write_text(text)
+        decls = c.load(Path(made) / "views.c", include=[INCLUDE, case]).ast.ext
+    at = {d.name[3:]: place(d.init) for d in decls if (d.name or "").startswith("at_")}
+    size = {
+        e.name[4:]: fold(e.value) for d in decls if isinstance(d.type, c_ast.Enum) for e in d.type.values.enumerators
     }
-    storage = {n: [fold(x) for x in i.exprs] for n, i in decls.items() if isinstance(i, c_ast.InitList)}
-    found = {}
-    for name in named:
-        base, at = place(decls["at_" + name])
-        if base in storage:
-            found[name] = (base, at, fold(decls["len_" + name]))
-    return storage, found
+    return {name: (*at[name], size[name]) for name in at}
 
 
-def _macros(case):
-    """The macro definitions of the header of the lift in ``case``."""
-    flags = ["-E", "-dM", "-nostdinc", "-undef", f"-I{INCLUDE / 'shim'}"]
-    return subprocess.run(
-        ["gcc", *flags, str(Path(case) / "lift.h")], capture_output=True, text=True, check=True
-    ).stdout
+def views(unit, case):
+    """What the C of ``unit`` names of memory: ``({storage: (numbers, bits)}, {view: (storage,
+    offset, length)})``, a storage array a view of itself."""
+    arrays = [d for d in unit.ast.ext if isinstance(d, c_ast.Decl) and isinstance(d.init, c_ast.InitList)]
+    arrays = [d for d in arrays if not isinstance(d.type.type, c_ast.PtrDecl)]
+    storage = {d.name: ([fold(x) for x in d.init.exprs], TYPES[type_of(d)][0]) for d in arrays}
+    found = {name: (name, 0, len(rows)) for name, (rows, _) in storage.items()}
+    return storage, found | {name: view for name, view in header(case).items() if view[0] in storage}
 
 
-def parse(case, names):
-    """The C of the lift in ``case`` as a tree, its ``names`` of memory left as they are."""
-    text = '#include "lift.h"\n' + "".join(f"#undef {n}\n" for n in (*names, "CGEN_STORAGE"))
-    text += '#define CGEN_STORAGE\n#include "lift.c"\n'
-    return c_parser.CParser().parse(preprocess(text, case).stdout)
+def starting(found, places):
+    """The views of ``found`` that start at the anchors ``places``: the storage itself for its
+    own name or where none does."""
+    at = {}
+    for name, (base, start, _) in found.items():
+        at.setdefault((base, start, name == base), set()).add(name)
+    return set().union(*(at.get(p, {p[0]}) for p in places))
 
 
-class Uses(c_ast.NodeVisitor):
-    """The names a tree mentions and those it stores through."""
-
-    def __init__(self):
-        self.read, self.stored = set(), set()
-
-    def visit_ID(self, node):  # pylint: disable=invalid-name
-        """Take a name."""
-        self.read.add(node.name)
-
-    def store(self, node):
-        """Take the names of what a store is through, those of an index left out."""
-        if isinstance(node, c_ast.ArrayRef):
-            self.store(node.name)
-        else:
-            inner = Uses()
-            inner.visit(node)
-            self.stored |= inner.read
-
-    def visit_Assignment(self, node):  # pylint: disable=invalid-name
-        """Take what an assignment stores through."""
-        self.store(node.lvalue)
-        self.generic_visit(node)
-
-    def visit_UnaryOp(self, node):  # pylint: disable=invalid-name
-        """Take what an increment stores through."""
-        if node.op.strip("p") in ("++", "--"):
-            self.store(node.expr)
-        self.generic_visit(node)
-
-
-def units(found, uses):
+def units(found, read, wrote):
     """``({view: (unit, offset)}, {unit: (storage, offset, length, stored)})``: the views in use
     that share bytes joined into one unit, named as its first view."""
     where, made = {}, {}
     last = None
-    for name in sorted(uses.read & set(found), key=lambda n: (found[n][0], found[n][1], -found[n][2])):
+    for name in sorted(read & set(found), key=lambda n: (*found[n][:2], n.startswith(found[n][0]), -found[n][2])):
         base, at, length = found[name]
         if last is None or made[last][0] != base or at >= made[last][1] + made[last][2]:
             last, made[name] = name, (base, at, length, False)
         base, start, size, stored = made[last]
-        made[last] = (base, start, max(size, at + length - start), stored or name in uses.stored)
+        made[last] = (base, start, max(size, at + length - start), stored or name in wrote)
         where[name] = (last, at - start)
     return where, made
 
@@ -162,35 +153,32 @@ class Lift:  # pylint: disable=too-many-instance-attributes
     """The machine of the lift in directory ``case``: ``text`` and the ``data`` it is bound to."""
 
     def __init__(self, case):
-        storage, found = views(case)
-        tree = parse(case, found)
-        uses = Uses()
-        uses.visit(tree)
+        self.unit = load(case)
+        self.storage, self.found = views(self.unit, case)
         self.fields, self.params, self.cells, self.tables, self.rules = {}, {}, {IO: "[65536] @ v"}, {}, {}
-        self.data, self.fn, self.fresh, self.sizes, self.consts, self.pointers = {}, "", count(), {}, {}, {}
-        decls = [n for n in tree.ext if isinstance(n, c_ast.Decl) and not isinstance(n.type, c_ast.FuncDecl)]
+        self.data, self.fn, self.fresh, self.consts, self.pointers = {}, "", count(), {}, {}
+        self.sizes = {name: (len(rows), bits // 8) for name, (rows, bits) in self.storage.items()}
+        decls = [n for n in (*load(case, "lift.h").ast.ext, *self.unit.ast.ext) if isinstance(n, c_ast.Decl)]
         for node in decls:
-            if isinstance(node.type, c_ast.ArrayDecl) and isinstance(node.type.type, c_ast.PtrDecl):
-                self._point(node, storage, found, uses)
-        self.where, made = units(found, uses)
-        for name, (base, at, length, stored) in made.items():
-            self.data[name] = storage[base][at : at + length]
-            (self.cells if stored else self.tables)[name] = f"[{length}]" if stored else ""
-        for node in decls:
-            if node.name not in self.tables:
-                self.declare(node, uses)
-        self._define([n for n in tree.ext if isinstance(n, c_ast.FuncDef)])
+            if node.name not in self.storage and not isinstance(node.type, c_ast.FuncDecl):
+                self.declare(node)
+        self.where, self.made = self._memory()
+        self._define(self.unit.functions)
         self.inline()
 
-    def _point(self, node, storage, found, uses):
-        """Take a table of pointers: a table of offsets, and the storage of each a view in use."""
-        places = [place(x) for x in node.init.exprs]
-        places = [(found.get(b, (b, 0))[0], found.get(b, (b, 0))[1] + at) for b, at in places]
-        self.tables[node.name] = " = " + " ".join(str(at) for _, at in places)
-        self.pointers[node.name] = [b for b, _ in places]
-        found.update((b, (b, 0, len(storage[b]))) for b, _ in places)
-        uses.read.update(self.pointers[node.name])
-        uses.stored.update(self.pointers[node.name] if node.name in uses.stored else ())
+    def _memory(self):
+        """Declare the tables and cells of the memory in use; where each view is, and the units."""
+        tree, storage = self.unit.ast, self.storage
+        rows = (anchors(n.name, storage) for n in c.walk(tree) if isinstance(n, c_ast.StructRef))
+        rest = {f"{base}_{at}": (base, at, len(storage[base][0]) - at) for base, at, _ in set().union(*rows)}
+        self.found |= rest
+        read = starting(self.found, anchors(tree, storage)) | set().union(*self.pointers.values())
+        where, made = units(self.found, read, starting(self.found, stores(tree, storage)))
+        for name, (base, at, length, kept) in made.items():
+            numbers, bits = storage[base]
+            self.data[name] = numbers[at : at + length]
+            (self.cells if kept else self.tables)[name] = f"[{length}]:{bits}" if kept else ""
+        return where, made
 
     def _define(self, defs):
         """Add the rules of the functions ``defs`` and of the two entries."""
@@ -208,25 +196,21 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             zero = [f"{entry}_{p.name} = 0" for p in self.params[entry]]
             self.rule(trigger, None, [*zero, f"!{entry}"])
 
-    def declare(self, node, uses):
-        """Take a declaration of the file: a row's fields, named constants, or a variable, a
-        table where it is constant and else a cell."""
+    def declare(self, node):
+        """Take a declaration of the file: a row's fields, named constants, a table of pointers
+        as a table of their offsets, or a variable."""
         if isinstance(node.type, c_ast.Struct):
             at = np.cumsum([0] + [TYPES[type_of(d)][0] // 8 for d in node.type.decls]).tolist()
             self.fields[node.type.name] = dict(zip((d.name for d in node.type.decls), at))
-            return
-        if isinstance(node.type, c_ast.Enum):
+        elif isinstance(node.type, c_ast.Enum):
             self.consts.update((e.name, str(fold(e.value))) for e in node.type.values.enumerators)
-            return
-        bits = TYPES[type_of(node)][0]
-        rows = node.init.exprs if isinstance(node.init, c_ast.InitList) else [node.init or c_ast.Constant("int", "0")]
-        rows = [fold(x) for x in rows]
-        self.sizes[node.name] = (len(rows), bits // 8)
-        if node.name in uses.stored or not isinstance(node.type, c_ast.ArrayDecl):
-            self.cells[node.name] = (f"[{len(rows)}]" if len(rows) > 1 else "") + f":{bits}"
-            self.data[node.name] = rows
+        elif isinstance(node.type, c_ast.ArrayDecl):
+            places = [place(x) for x in node.init.exprs]
+            self.tables[node.name] = " = " + " ".join(str(at) for _, at in places)
+            self.pointers[node.name] = [base for base, _ in places]
         else:
-            self.tables[node.name] = " = " + " ".join(map(str, rows))
+            self.cells[node.name] = f":{TYPES[type_of(node)][0]}"
+            self.data[node.name] = [fold(node.init) if node.init else 0]
 
     def cell(self, decl):
         """The cell of a local variable or parameter, declared."""
@@ -249,30 +233,25 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         return f"{self.fn}_{kind}{next(self.fresh)}"
 
     def pointer(self, node, pre):
-        """``(view, index)`` of a C expression that points into a view."""
-        if isinstance(node, c_ast.ID):
-            return node.name, "0"
+        """``(unit, index)`` of a C expression that points into memory."""
+        if fixed(node, self.storage):
+            unit = self.where[min(starting(self.found, anchors(node, self.storage)) & set(self.where))][0]
+            return unit, str(place(node)[1] - self.made[unit][1])
         if isinstance(node, c_ast.Cast):
             return self.pointer(node.expr, pre)
-        inner = Uses()
-        inner.visit(node.left)
-        if inner.read & set(self.where):
-            (name, at), by = self.pointer(node.left, pre), self.ex(node.right, pre)
-        else:
-            (name, at), by = self.pointer(node.right, pre), self.ex(node.left, pre)
-        return name, f"({at} {node.op} {by})"
+        sides = (node.left, node.right) if anchors(node.left, self.storage) else (node.right, node.left)
+        (unit, at), by = self.pointer(sides[0], pre), self.ex(sides[1], pre)
+        return unit, f"({at} {node.op} {by})"
 
     def ref(self, node, pre):
         """The reference an indexed or row access is."""
         if isinstance(node, c_ast.StructRef):
-            name, at = self.pointer(node.name.expr, pre)
-            at = f"({at} + {self.fields[node.name.to_type.type.type.type.name][node.field.name]})"
-        elif isinstance(node.name, c_ast.ArrayRef):
+            unit, at = self.pointer(node.name.expr, pre)
+            return f"{unit}[({at} + {self.fields[node.name.to_type.type.type.type.name][node.field.name]})]"
+        if isinstance(node.name, c_ast.ArrayRef) and getattr(node.name.name, "name", None) in self.pointers:
             return self.through(node, pre)
-        else:
-            name, at = node.name.name, self.ex(node.subscript, pre)
-        unit, start = self.where.get(name, (name, 0))
-        return f"{unit}[{start} + {at}]" if start else f"{unit}[{at}]"
+        unit, at = self.pointer(node.name, pre)
+        return f"{unit}[({at} + {self.ex(node.subscript, pre)})]"
 
     def through(self, node, pre):
         """The value read through a table of pointers: a cell it is chosen into by the row."""
@@ -280,8 +259,8 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         row, at = self.ex(node.name.subscript, pre), self.ex(node.subscript, pre)
         cases = []
         for i, view in enumerate(self.pointers[name]):
-            unit, start = self.where[view]
-            cases.append((i, [("set", out, f"{unit}[(({start} + {name}[{i}]) + {at})]"), ("break",)]))
+            unit = self.where[view][0]
+            cases.append((i, [("set", out, f"{unit}[(({name}[{i}] - {self.made[unit][1]}) + {at})]"), ("break",)]))
         pre.append(("switch", row, cases))
         return out
 
@@ -372,6 +351,8 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         pre = []
         if node is None or isinstance(node, c_ast.EmptyStatement):
             return pre
+        if isinstance(node, c_ast.AttributedStatement):
+            return self.st(node.stmt)
         if isinstance(node, (c_ast.Compound, c_ast.DeclList)):
             return [
                 s

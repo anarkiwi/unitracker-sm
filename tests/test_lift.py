@@ -4,11 +4,11 @@
 
 from pathlib import Path
 
-from pycparser import c_parser
 import pytest
+from wayward_eagle import c
 
 from unitracker_sm import Machine
-from unitracker_sm.lift import Lift, fold, main, place, reference, views
+from unitracker_sm.lift import Lift, fold, load, main, place, reference, views
 
 CASE = Path(__file__).parent / "lift"
 FRAMES = 400
@@ -19,8 +19,9 @@ def lift_fixture():
     return Lift(CASE)
 
 
-def expression(text):
-    return c_parser.CParser().parse(f"long x = {text};").ext[0].init
+def expression(text, tmp_path):
+    (tmp_path / "x.c").write_text(f"extern char B0[], C1[]; long x = (long)({text});")
+    return c.load(tmp_path / "x.c").ast.ext[-1].init.expr
 
 
 def test_machine_writes_what_the_c_writes(lift):
@@ -36,19 +37,22 @@ def test_reference_is_the_c(lift):
     assert set(want[:, 0].tolist()) == {0, 1, 4}
 
 
-def test_header_names_storage_and_views():
-    storage, found = views(CASE)
-    assert storage["R2"] == [3, 1, 4, 1]
+def test_c_names_storage_and_views():
+    storage, found = views(load(CASE), CASE)
+    assert storage["R2"] == ([3, 1, 4, 1], 8)
+    assert storage["starts"] == ([0x1800, 0x1806], 16)
+    assert found["R2"] == ("R2", 0, 4)
     assert found["pos0"] == ("R1", 2, 2)
     assert found["table1"] == ("B0", 14, 4)
-    assert "CGEN_REGIONS" not in found
+    assert "K_SPEED" not in found
 
 
 def test_memory_stored_to_is_a_cell_and_the_rest_tables(lift):
-    assert lift.cells["counter0"] == "[2]"
+    assert lift.cells["counter0"] == "[2]:8"
     assert lift.data["pos0"] == [0, 0]
     assert lift.tables["O0_0"] == "" and len(lift.data["O0_0"]) == 12
-    assert lift.tables["K0"] == " = 0 7"
+    assert lift.data["K0"] == [0, 7]
+    assert lift.tables["parts"] == " = 0 0"
 
 
 def test_names_that_share_bytes_are_one(lift):
@@ -76,15 +80,15 @@ def test_an_index_outside_the_song_is_an_error(lift):
 @pytest.mark.parametrize(
     "text, value", [("(3 + 4) * 2", 14), ("-(1 << 4) | 3", -13), ("(long)0x10u / 3", 5), ("~0 ^ 5", -6)]
 )
-def test_fold(text, value):
-    assert fold(expression(text)) == value
+def test_fold(text, value, tmp_path):
+    assert fold(expression(text, tmp_path)) == value
 
 
 @pytest.mark.parametrize(
     "text, where", [("B0", ("B0", 0)), ("(char *)(B0 + (9 - 2))", ("B0", 7)), ("4 + (C1 - 1)", ("C1", 3))]
 )
-def test_place(text, where):
-    assert place(expression(text)) == where
+def test_place(text, where, tmp_path):
+    assert place(expression(text, tmp_path)) == where
 
 
 def test_main_writes_the_machine_and_checks_it(tmp_path, capsys):
