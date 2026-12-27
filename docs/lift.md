@@ -36,13 +36,28 @@ one machine and the next, and wants the view to name the stream a loaded value w
 
 ## The shape wanted
 
-For the first and the fourth, as what the code tests and reads, uninterpreted:
+For the first and the fourth, as what the code tests and reads, uninterpreted: a key `moves` on
+each row of `cells`, `words` and `elements`, a list of what a call may do to it.
 
-- A move (a constant of `steps`, `sets` or `flips`, a sign of `rates`, a load) carries the
-  conditions it happens under, each a list of terms that all hold: `(place, comparison,
-  constant)`, the place a state byte's address, or a stream and the cursor it is read at, the
-  comparison one of `==`, `!=`, `<`, `>=` on the unsigned byte, or a mask with the bits tested.
-  A move made on every call has one empty list. Each list is a rule's condition.
-- A value loaded through a pointer carries its stream, as the addresses its pointer is loaded
-  from, and the address of the cell added as the position, with the constant added to it. Each
-  is a table read at a cursor.
+```json
+[{"step": -1, "when": [[]]},
+ {"set": 5, "when": [[[{"cell": 4242}, "==", 0], null]]},
+ {"load": {"streams": [{"pointer": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 1}]},
+  "when": [[[{"stream": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 0}, "!=", 255]]]}]
+```
+
+- A move is one of `step` or `set` or `flip` with its constant, `rate` with its sign, or `load`
+  with what is loaded.
+- `when` lists alternatives, each a list of terms that all hold: `[[]]` is every call. Each
+  alternative is a rule's condition.
+- A term is `[place, comparison, constant]`, the comparison one of `==`, `!=`, `<`, `>=` on the
+  unsigned byte, or `[place, "&", mask, value]` for the bits tested. A test that cannot be named
+  is a term `null` of its alternative, so one without `null` is whole.
+- A place is `{"cell": address}`, `{"element": base}` (an array read at the voice's index) or a
+  stream. Its value is the one the call found on entry: a counter stepped and then tested is a
+  test of what it held, and a stream read after its cursor stepped is read at `plus` more.
+- A stream is `pointer`, the addresses of the pointer's two bytes, `from`, the addresses of the
+  cells and tables those bytes were loaded from at that read, `at`, the cell added as the
+  position (or `null`), and `plus`, the constant added to it. `from` is what tells streams
+  apart, since a player reads its order, its pattern and its instrument through one pointer.
+  Each is a table read at a cursor.
