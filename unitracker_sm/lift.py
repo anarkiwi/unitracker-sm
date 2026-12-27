@@ -16,6 +16,7 @@ from pycparser import c_ast
 from tqdm import tqdm
 from wayward_eagle import c
 
+from .counted import counted
 from .model import LANE, Machine
 from .shrink import shrink
 
@@ -34,20 +35,31 @@ FOLD = {
     "&": operator.and_,
     "|": operator.or_,
     "^": operator.xor,
+    "==": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    ">": operator.gt,
+    "<=": operator.le,
+    ">=": operator.ge,
 }
+UNARY = {"-": operator.neg, "~": operator.invert, "+": operator.pos, "!": operator.not_}
 #: The cell every device register is a lane of, the entries of a lift and its two triggers.
 IO, ENTRIES = "io", {"init": "tune_init", "frame": "tune_play"}
 
 
-def fold(node):
-    """The number a constant C expression is."""
+def fold(node, known=None):
+    """The number a constant C expression is, its variables those ``known``."""
     if isinstance(node, c_ast.Constant):
         return int(node.value.rstrip("uUlL"), 0)
+    if isinstance(node, c_ast.ID):
+        return known[node.name]
     if isinstance(node, c_ast.Cast):
-        return fold(node.expr)
+        value, (bits, signed) = fold(node.expr, known), TYPES.get(type_of(node.to_type), (0, False))
+        value = value & ((1 << bits) - 1) if bits else value
+        return (value ^ (1 << bits - 1)) - (1 << bits - 1) if signed else value
     if isinstance(node, c_ast.UnaryOp):
-        return {"-": operator.neg, "~": operator.invert, "+": operator.pos}[node.op](fold(node.expr))
-    return FOLD[node.op](fold(node.left), fold(node.right))
+        return int(UNARY[node.op](fold(node.expr, known)))
+    return int(FOLD[node.op](fold(node.left, known), fold(node.right, known)))
 
 
 def place(node):
@@ -58,7 +70,7 @@ def place(node):
         return place(node.expr)
     try:
         (name, at), by = place(node.left), fold(node.right)
-    except (KeyError, AttributeError):
+    except (KeyError, AttributeError, TypeError):
         (name, at), by = place(node.right), fold(node.left)
     return name, FOLD[node.op](at, by)
 
@@ -181,7 +193,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         self.storage, self.found = views(self.unit, case)
         self.fields, self.params, self.cells, self.tables, self.rules = {}, {}, {IO: "[65536] @ v"}, {}, {}
         self.data, self.fn, self.fresh, self.consts, self.pointers, self.lane = {}, "", count(), {}, {}, {}
-        self.kept, self.locals, self.bound = {}, {}, {}
+        self.kept, self.locals, self.bound, self.counted, self.turned = {}, {}, {}, {}, {}
         self.sizes = {name: (len(rows), bits // 8) for name, (rows, bits) in self.storage.items()}
         decls = [n for n in (*load(case, "lift.h").ast.ext, *self.unit.ast.ext) if isinstance(n, c_ast.Decl)]
         for node in decls:
@@ -214,6 +226,10 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             self.lane[name] = self.kept[name][0] if self.kept[name] and name not in ENTRIES.values() else None
             decls = [n for n in c.walk(node.body) if isinstance(n, c_ast.Decl)]
             self.locals[name] = {d.name: TYPES[type_of(d)][0] for d in (*self.params[name], *decls)}
+            turns = counted(node, fold, self.locals[name])
+            self.counted |= turns
+            self.turned[name] = {got[0] for got in turns.values() if got}
+            self.lane[name] = None if self.turned[name] else self.lane[name]
         self._bind(defs)
         for node in defs:
             self.fn = node.decl.name
@@ -249,7 +265,9 @@ class Lift:  # pylint: disable=too-many-instance-attributes
                 key
                 for key, (caller, arg, lane) in self.bound.items()
                 if isinstance(arg, c_ast.ID) and self.var(caller, arg.name) == LANE
-                if lane and not (isinstance(lane[0], c_ast.ID) and self.var(caller, lane[0].name) == LANE)
+                if self.turned[key[0]]
+                or lane
+                and not (isinstance(lane[0], c_ast.ID) and self.var(caller, lane[0].name) == LANE)
             ]
             if not moved:
                 return
@@ -258,7 +276,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
 
     def var(self, fn, name):
         """The text of variable ``name`` in function ``fn``."""
-        if name == self.lane.get(fn):
+        if name == self.lane.get(fn) or name in self.turned.get(fn, ()):
             return LANE
         if (fn, name) in self.bound:
             caller, arg, _ = self.bound[fn, name]
@@ -394,7 +412,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         if isinstance(node, c_ast.BinaryOp):
             left, right = self.ex(node.left, pre), self.ex(node.right, pre)
             both = left.isdecimal() and right.isdecimal() and node.op in FOLD
-            return str(FOLD[node.op](int(left), int(right))) if both else f"({left} {node.op} {right})"
+            return str(int(FOLD[node.op](int(left), int(right)))) if both else f"({left} {node.op} {right})"
         if node.op == "sizeof":
             whole = isinstance(node.expr, c_ast.ID)
             return str(np.prod(self.sizes[(node.expr if whole else node.expr.expr).name][1 - whole :]))
@@ -426,11 +444,10 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         if isinstance(node, c_ast.AttributedStatement):
             return self.st(node.stmt)
         if isinstance(node, (c_ast.Compound, c_ast.DeclList)):
-            return [
-                s
-                for n in (node.block_items if isinstance(node, c_ast.Compound) else node.decls) or ()
-                for s in self.st(n)
-            ]
+            inner = (node.block_items if isinstance(node, c_ast.Compound) else node.decls) or ()
+            return [s for n in inner if self.counted.get(id(n), n) is not None for s in self.st(n)]
+        if isinstance(node, c_ast.Decl) and node.name in self.turned[self.fn]:
+            return pre
         if isinstance(node, c_ast.Decl):
             to = self.cell(node)
             return pre + [("set", to, self.ex(node.init, pre))] if node.init else pre
@@ -447,6 +464,9 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         if isinstance(node, c_ast.DoWhile):
             head, body, _ = self.test(node.cond, self.st(node.stmt))
             return [("loop", body, head)]
+        if isinstance(node, c_ast.For) and id(node) in self.counted:
+            _, values, body = self.counted[id(node)]
+            return [("lanes", values, [s for n in body for s in self.st(n)])]
         if isinstance(node, c_ast.For):
             first = self.st(node.init)
             head, body, step = self.test(node.cond, self.st(node.stmt), self.st(node.next))
@@ -484,6 +504,10 @@ class Lift:  # pylint: disable=too-many-instance-attributes
                 then = [f"!{step[0]}"]
             elif kind in ("break", "continue", "return", "goto"):
                 then = {"break": loop[0], "continue": loop[1], "return": []}.get(kind, [f"!{(step or [0])[0]}"])
+            elif kind == "lanes":
+                name = self.new("lane")
+                self.rule(name, None, self.seq(step[1], [], (None, [])))
+                then = [f"!{name}[{value}]" for value in step[0]] + then
             elif closed([(kind, *step)]):
                 name = self.new(kind)
                 self.control(name, kind, step, [], loop)

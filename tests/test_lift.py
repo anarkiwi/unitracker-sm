@@ -70,12 +70,23 @@ def test_a_trigger_is_left_only_where_control_divides(lift):
             assert sites and not (alone and sites == [name])
 
 
+def effects_of(lift):
+    return [e for rules in lift.rules.values() for _, effects in rules for e in effects]
+
+
 def test_a_parameter_nothing_stores_to_is_the_lane(lift):
     assert lift.lane["cgen_play_step"] == "v3"
     assert "cgen_play_step_v3" not in lift.cells
-    assert any(
-        e.startswith("!cgen_play_step[") for rules in lift.rules.values() for _, effects in rules for e in effects
-    )
+    assert not any(e.startswith("!cgen_play_step[") for e in effects_of(lift))
+    assert any("pos0[v]" in e for e in effects_of(lift))
+
+
+def test_a_loop_that_counts_is_its_body_raised_in_each_lane(lift):
+    (name,) = {e.split("[")[0] for e in effects_of(lift) if "_lane" in e}
+    assert [e for e in effects_of(lift) if e.startswith(name)] == [f"{name}[0]", f"{name}[1]"]
+    assert lift.var("cgen_play", "v3") == "v"
+    assert "cgen_play_v3" not in lift.cells
+    assert lift.lane["cgen_play"] is None
 
 
 def test_a_parameter_of_a_function_called_once_is_what_is_passed(lift):
