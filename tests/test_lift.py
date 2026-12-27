@@ -78,6 +78,18 @@ def test_a_parameter_nothing_stores_to_is_the_lane(lift):
     )
 
 
+def test_a_parameter_of_a_function_called_once_is_what_is_passed(lift):
+    assert lift.var("cgen_play_update", "v8") == "cgen_play_step_v6"
+    assert "cgen_play_update_v8" not in lift.cells
+    assert lift.var("f1", "v2") == "cgen_play_step_v4"
+
+
+def test_a_passed_lane_is_bound_only_where_the_lane_is_kept(lift):
+    assert lift.var("cgen_play_update", "v3") == "v"
+    assert lift.var("f1", "v1") == "v"
+    assert ("f1", "v1") not in lift.bound
+
+
 def test_control_with_one_way_out_has_no_trigger_for_what_follows(lift):
     assert not any(name.endswith("_then") for name in lift.rules)
     assert "cgen_play_step_L1" in lift.rules
