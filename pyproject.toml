@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Event-driven state machines of tracker players as tables, cells and rules"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = ["lark>=1.2", "numpy>=1.26", "tqdm>=4.66"]
 
 [project.optional-dependencies]
@@ -25,7 +25,7 @@ testpaths = ["tests"]
 
 [tool.black]
 line-length = 120
-target-version = ["py311"]
+target-version = ["py312"]
 
 [tool.pysayme]
 roots = ["unitracker_sm", "tests"]
