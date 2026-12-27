@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+from importlib.util import find_spec
 from itertools import count
 import json
 import operator
@@ -477,12 +478,13 @@ class Lift:  # pylint: disable=too-many-instance-attributes
 def reference(case, frames):
     """The device writes of the compiled C of the lift in ``case``: rows of frame, address and
     value, frame 0 its start."""
-    from deity_informant.cgen import harness  # pylint: disable=import-outside-toplevel
-
+    harness = Path(find_spec("deity_informant").submodule_search_locations[0]) / "cgen" / "harness.c"
     rows = []
     with tempfile.TemporaryDirectory() as build:
-        flags = (*(f for f in harness.CFLAGS if not f.startswith("-W")), f"-I{INCLUDE}", "-DCGEN_HOST")
-        lib = harness.build(Path(case) / "lift.c", Path(build) / "lift.so", flags)
+        made = str(Path(build) / "lift.so")
+        flags = ["-std=c99", "-O2", "-shared", "-fPIC", "-DCGEN_OOB_EXACT", "-DCGEN_HOST", f"-I{INCLUDE}"]
+        subprocess.run(["gcc", *flags, "-o", made, str(Path(case) / "lift.c"), str(harness)], check=True)
+        lib = ctypes.CDLL(made)
         lib.call0.argtypes = [ctypes.c_void_p]
         lib.call.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
         logn = ctypes.c_uint32.in_dll(lib, "logn")

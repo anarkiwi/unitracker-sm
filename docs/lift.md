@@ -12,8 +12,8 @@ value and in order; the command fails where they differ.
 
 Nothing here parses or runs C itself. The C is read by
 [wayward-eagle](https://github.com/anarkiwi/wayward-eagle)'s C layer (`wayward_eagle.c.load`:
-clang's tree as pycparser's `c_ast`), and the compiled C is built and called with
-deity-informant's own harness.
+clang's tree as pycparser's `c_ast`), and the compiled C is built with deity-informant's
+own harness, `cgen/harness.c`, which records its device writes.
 
 ## What becomes what
 
