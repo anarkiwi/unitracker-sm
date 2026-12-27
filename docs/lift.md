@@ -1,68 +1,52 @@
 # From a lift
 
-deity-informant reads a lifted player as an endless loop and says what one call does to each
-byte of state (`info["state_moves"]`, `deity_informant.cgen.reader.Lift`; its
-[cgen](https://github.com/anarkiwi/deity-informant/blob/main/docs/cgen.md) document, *What a
-call does to its state*). Each thing it gives is one of the three components or a fact about
-one.
+A deity-informant lift is a C program, `lift.c`, over the memory its header `lift.h` names.
+`unitracker_sm.lift` reads that program as a machine and holds the machine to the program.
 
-| deity-informant | here |
+    python -m unitracker_sm.lift CASE -o player.usm --check FRAMES
+
+`CASE` is the directory of the lift. The text of the machine is written to `player.usm` and the
+bytes it is bound to, which are the tune's, to `player.json` beside it. With `--check` the
+machine's device writes over so many frames are compared with those of the compiled C, in
+value and in order; the command fails where they differ.
+
+Nothing here parses or runs C itself. The C is read by
+[wayward-eagle](https://github.com/anarkiwi/wayward-eagle)'s C layer (`wayward_eagle.c.load`:
+clang's tree as pycparser's `c_ast`), and the compiled C is built with deity-informant's
+own harness, `cgen/harness.c`, which records its device writes.
+
+## What becomes what
+
+| In the C | In the machine |
 | --- | --- |
-| a state byte, a word of two | a cell, `:16` for a word |
-| a field over the state's copies, an array a voice indexes | a cell with lanes |
-| `steps`, `rates`, `flips`, `sets`, `loads`, `reads` and the `role` | the same of `Machine.moves`, read from the rules |
-| `regs`: the registers a byte reaches | the address of the cell stored from it |
-| `after`: the constants that may follow a constant | the rules whose conditions test the cell |
-| `by`, `source`: what an amount or a loaded value is computed from | the cells and tables of the stored expression |
-| a table, a row's fields, a stream a pointer reads | a table, its fields, a table read at a cursor |
-| a table of pointers to streams | a table whose rows are stored to cursors, the streams one table |
+| a name of memory the C only reads, a constant array | a table, bound to its bytes |
+| a name of memory the C stores to, a variable | a cell, a lane a byte, bound to its bytes |
+| names that share bytes | one table or cell, named as the first of them |
+| a pointer the C moves from a name (a row accessor) | an index into the table or cell of the rest of the name's storage |
+| a table of pointers | a table of offsets, the name chosen by the row |
+| a local variable, a parameter, a returned value | a cell |
+| a device register | a lane of the cell `io`, its address the lane |
+| a function | a trigger of its name |
+| a call | the cells of the parameters stored, then the trigger raised |
+| `if`, `&&`, `||`, `?:` | a trigger with a rule for each side |
+| `switch` | a trigger with a rule a case, each raising the case's trigger |
+| a loop | a trigger whose rule ends by raising it |
+| `break`, `continue`, `goto`, a label | a raise of the trigger what follows is under |
+| `return` | a rule that raises nothing more |
+| the start of the tune, a call of its play routine | `init`, `frame` |
 
-## What a lift does not say
+A rule that is the only one of its trigger and raised at one place is written at that place,
+so a trigger is left only where control divides or comes together.
 
-A machine needs four facts the view leaves in the C:
+## Arithmetic
 
-1. **The condition of a move.** `steps` holds constants added always and on a condition alike,
-   and `tests` only that a comparison decides one. A rule needs the cell and the value tested.
-2. **The order of moves in a call.** The view is a call's net effect. Rules fire in order, and
-   the registers are written in it.
-3. **The lane.** A byte of each voice is a row of its own, and an array stored at an index one
-   row without the index. A cell with lanes needs the voices' bytes joined and the index named.
-4. **What a read through a pointer loads.** `source` is empty for it, so a row's byte that
-   becomes a note's length, an instrument or another cursor's start is not connected to the
-   cursor it was read at.
+C computes in `int` and narrows on a store: so does a rule, whose cell has the width of the
+C type. A cast is a mask, and a signed cast the mask with its sign carried. An index outside
+its table or cell is an error of the machine, as it is undefined in the C.
 
-The first three are a matter of reading the C beside the view. The fourth is the edge between
-one machine and the next, and wants the view to name the stream a loaded value was read from.
+## What the state view is for
 
-## The shape wanted
-
-For the first and the fourth, as what the code tests and reads, uninterpreted: a key `moves` on
-each row of `cells`, `words` and `elements`, a list of what a call may do to it.
-
-```json
-[{"step": -1, "pc": 4130, "when": [[]]},
- {"set": 5, "pc": 4141, "when": [[[{"cell": 4242}, "in", 129, 0], {"of": [4243]}]]},
- {"load": {"streams": [{"pointer": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 1}]},
-  "pc": 4160,
-  "when": [[[{"stream": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 0}, "in", 0, 254]]]}]
-```
-
-- A move is one of `step` or `set` or `flip` with its constant, `rate` with its sign, or `load`
-  with what is loaded.
-- `when` lists alternatives, each a list of terms that all hold: `[[]]` is every call. Each
-  alternative is a rule's condition.
-- A term is `[place, "in", lo, hi]`, the byte one of `lo` to `hi` counting up and round from
-  255 to 0, so that a byte stepped and tested for its sign is one term; `[place, "&", mask,
-  value]` for the bits tested; or `[place, comparison, place]` where two bytes are compared, as a
-  tick with a speed. A test that cannot be named is a term `{"of": [addresses]}`, the bytes it
-  is computed from, or `null` where those are not known either; an alternative with neither is
-  whole.
-- A move carries `pc`, the address of the store it is, which orders the moves of a call.
-- A place is `{"cell": address}`, `{"element": base}` (an array read at the voice's index) or a
-  stream. Its value is the one the call found on entry: a counter stepped and then tested is a
-  test of what it held, and a stream read after its cursor stepped is read at `plus` more.
-- A stream is `pointer`, the addresses of the pointer's two bytes, `from`, the addresses of the
-  cells and tables those bytes were loaded from at that read, `at`, the cell added as the
-  position (or `null`), and `plus`, the constant added to it. `from` is what tells streams
-  apart, since a player reads its order, its pattern and its instrument through one pointer.
-  Each is a table read at a cursor.
+deity-informant also says, in `info["state_moves"]`, what role each state byte has: cursor,
+counter, accumulator, sweep, flag or latch. The machine does not need it to run. It is the
+other side of a check: `Machine.moves` gives the same roles from the rules
+([the representation](model.md)), and [the players worked on](corpus.md) are chosen by it.

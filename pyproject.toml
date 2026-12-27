@@ -9,13 +9,17 @@ description = "Event-driven state machines of tracker players as tables, cells a
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["lark>=1.2", "lizard>=1.17", "numpy>=1.26", "tqdm>=4.66"]
+dependencies = ["lark>=1.2", "lizard>=1.17", "numpy>=1.26", "tqdm>=4.66", "wayward-eagle>=0.10.1"]
 
 [project.optional-dependencies]
-dev = ["black", "pylint", "pysayme", "pytest", "pytest-cov", "pytest-xdist"]
+check = ["deity-informant>=0.99.1"]
+dev = ["black", "deity-informant>=0.99.1", "pylint", "pysayme", "pytest", "pytest-cov", "pytest-xdist"]
 
 [tool.setuptools.packages.find]
 include = ["unitracker_sm*"]
+
+[tool.setuptools.package-data]
+unitracker_sm = ["include/*.h"]
 
 [tool.pylint.format]
 max-line-length = 120

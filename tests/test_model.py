@@ -149,3 +149,26 @@ def test_only_the_first_rule_that_holds_fires():
         on frame: out = 30
     """)
     assert values(machine, 4) == [10, 20, 30, 30]
+
+
+def test_a_last_raise_is_a_turn_of_a_loop_and_not_a_deeper_call():
+    text = "table t = tet(440, 985248, 0, 600, 96)\ncell n:16\non frame if n < 1000: n = n + 1; !frame\non frame:"
+    machine = Machine(text)
+    machine.run(1)
+    assert machine.state["n"][0] == 1000
+
+
+def test_a_cell_starts_as_it_is_bound():
+    machine = Machine("cell a[3]\ncell b\non frame: b = a[1] + a[2]", {"a": [1, 2, 3]})
+    machine.run(1)
+    assert machine.state["b"][0] == 5
+
+
+def test_a_lane_a_cell_does_not_have_is_an_error():
+    with pytest.raises(IndexError, match="a\\[3\\]"):
+        Machine("cell a[3]\non frame: a[3] = 1").run(1)
+
+
+def test_a_trigger_with_no_rule_is_an_error():
+    with pytest.raises(KeyError, match="gone"):
+        Machine("cell a\non frame: !gone; a = 1").run(1)
