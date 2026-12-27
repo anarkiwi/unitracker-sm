@@ -25,18 +25,34 @@ own harness, `cgen/harness.c`, which records its device writes.
 | a pointer the C moves from a name (a row accessor) | an index into the table or cell of the rest of the name's storage |
 | a table of pointers | a table of offsets, the name chosen by the row |
 | a local variable, a parameter, a returned value | a cell |
+| the first parameter a function never stores to | the lane the function's trigger is raised in |
 | a device register | a lane of the cell `io`, its address the lane |
 | a function | a trigger of its name |
 | a call | the cells of the parameters stored, then the trigger raised |
-| `if`, `&&`, `||`, `?:` | a trigger with a rule for each side |
+| `if`, `&&`, `||`, `?:` | a trigger with a rule for each side that does anything |
 | `switch` | a trigger with a rule a case, each raising the case's trigger |
 | a loop | a trigger whose rule ends by raising it |
-| `break`, `continue`, `goto`, a label | a raise of the trigger what follows is under |
+| control left only at its end | its trigger raised where it stands, what follows after it in the same rule |
+| `break`, `continue`, `goto`, a label, and control one of them leaves | a raise of the trigger what follows is under |
 | `return` | a rule that raises nothing more |
 | the start of the tune, a call of its play routine | `init`, `frame` |
 
 A rule that is the only one of its trigger and raised at one place is written at that place,
 so a trigger is left only where control divides or comes together.
+
+## Shrinking
+
+The text is then shrunk by `unitracker_sm.shrink`, which works on any machine and keeps what
+it does:
+
+- a trigger whose last rule has no condition and only raises a trigger raised nowhere else
+  takes that trigger's rules, so a chain of `else if` is the rules of one trigger;
+- a trigger whose one rule only raises another is that other;
+- a value stored to a cell that only the next effect reads, once, is written where it is
+  read, narrowed to the cell's bits unless it is known to fit;
+- a cell nothing reads goes, with the stores to it.
+
+`--check` holds the shrunk machine to the C.
 
 ## Arithmetic
 
