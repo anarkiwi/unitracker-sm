@@ -40,19 +40,24 @@ For the first and the fourth, as what the code tests and reads, uninterpreted: a
 each row of `cells`, `words` and `elements`, a list of what a call may do to it.
 
 ```json
-[{"step": -1, "when": [[]]},
- {"set": 5, "when": [[[{"cell": 4242}, "==", 0], null]]},
+[{"step": -1, "pc": 4130, "when": [[]]},
+ {"set": 5, "pc": 4141, "when": [[[{"cell": 4242}, "in", 129, 0], {"of": [4243]}]]},
  {"load": {"streams": [{"pointer": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 1}]},
-  "when": [[[{"stream": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 0}, "!=", 255]]]}]
+  "pc": 4160,
+  "when": [[[{"stream": [251, 252], "from": [6716, 6736], "at": 4245, "plus": 0}, "in", 0, 254]]]}]
 ```
 
 - A move is one of `step` or `set` or `flip` with its constant, `rate` with its sign, or `load`
   with what is loaded.
 - `when` lists alternatives, each a list of terms that all hold: `[[]]` is every call. Each
   alternative is a rule's condition.
-- A term is `[place, comparison, constant]`, the comparison one of `==`, `!=`, `<`, `>=` on the
-  unsigned byte, or `[place, "&", mask, value]` for the bits tested. A test that cannot be named
-  is a term `null` of its alternative, so one without `null` is whole.
+- A term is `[place, "in", lo, hi]`, the byte one of `lo` to `hi` counting up and round from
+  255 to 0, so that a byte stepped and tested for its sign is one term; `[place, "&", mask,
+  value]` for the bits tested; or `[place, comparison, place]` where two bytes are compared, as a
+  tick with a speed. A test that cannot be named is a term `{"of": [addresses]}`, the bytes it
+  is computed from, or `null` where those are not known either; an alternative with neither is
+  whole.
+- A move carries `pc`, the address of the store it is, which orders the moves of a call.
 - A place is `{"cell": address}`, `{"element": base}` (an array read at the voice's index) or a
   stream. Its value is the one the call found on entry: a counter stepped and then tested is a
   test of what it held, and a stream read after its cursor stepped is read at `plus` more.
