@@ -33,3 +33,16 @@ A machine needs four facts the view leaves in the C:
 
 The first three are a matter of reading the C beside the view. The fourth is the edge between
 one machine and the next, and wants the view to name the stream a loaded value was read from.
+
+## The shape wanted
+
+For the first and the fourth, as what the code tests and reads, uninterpreted:
+
+- A move (a constant of `steps`, `sets` or `flips`, a sign of `rates`, a load) carries the
+  conditions it happens under, each a list of terms that all hold: `(place, comparison,
+  constant)`, the place a state byte's address, or a stream and the cursor it is read at, the
+  comparison one of `==`, `!=`, `<`, `>=` on the unsigned byte, or a mask with the bits tested.
+  A move made on every call has one empty list. Each list is a rule's condition.
+- A value loaded through a pointer carries its stream, as the addresses its pointer is loaded
+  from, and the address of the cell added as the position, with the constant added to it. Each
+  is a table read at a cursor.
