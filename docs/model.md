@@ -15,13 +15,14 @@ trigger is raised by a rule (`!read`), in the rule's lane or in the one given (`
 ## Meaning
 
 - Raising a trigger fires the first of its rules, in the order written, whose condition holds,
-  and no other. A rule's effects happen in order, and a trigger raised among them has run
-  before the next effect.
+  and no other; where none holds nothing happens. A rule's effects happen in order, and a
+  trigger raised among them has run before the next effect. A rule may have no effect. Raising
+  a trigger that has no rule is an error.
 - A store keeps the low bits of its value, 8 unless the cell says (`:16`). A store to a cell
   with an address is a write of that register at that moment, so the order of a player's writes
   is the order of its effects.
 - `v` is the lane a rule runs in. A cell with lanes means its own lane's value, or the lane
-  asked for (`left[0]`).
+  asked for (`left[0]`); a lane it does not have is an error.
 - `t[i]` is row `i` of a table, `t[i].f` its field `f`. A row outside the table is an error:
   the tables are the whole of what a machine may read.
 - An expression is numbers, cells, table rows and the operators of C on integers.
@@ -29,7 +30,8 @@ trigger is raised by a rule (`!read`), in the rule's lane or in the one given (`
   times the rows of the tables is an error, since a rule that reads moves on by a row at most.
 
 A machine's text has no song in it: a table without numbers is bound when the machine is made,
-so two songs of one player share one text.
+and so is what a cell starts as where the song gives it, so two songs of one player share one
+text.
 
 ## Trackers
 

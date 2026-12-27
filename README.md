@@ -19,12 +19,16 @@ machine.moves()                 # what the rules do to each cell, and its role
 fit(table, clock=985248)        # a pitch table's reference pitch, first row and residue
 ```
 
+To read a lift as a machine and hold it to its C:
+
+    python -m unitracker_sm.lift CASE -o player.usm --check 3000
+
 ## Docs
 
 - [The representation](docs/model.md): its three components, their meaning, and how the
   parts of a tracker are written with them.
-- [From a lift](docs/lift.md): what deity-informant's state view gives of a machine and
-  what it does not.
+- [From a lift](docs/lift.md): how the C of a lift becomes a machine, and how the machine is
+  held to it.
 - [The players worked on](docs/corpus.md): how the most complex players of the lift
   archive are chosen, and the list.
 

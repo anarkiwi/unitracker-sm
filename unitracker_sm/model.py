@@ -19,7 +19,7 @@ cell: "cell" NAME lanes? bits? at?
 lanes: "[" NUMBER "]"
 bits: ":" NUMBER
 at: "@" expr
-rule: "on" NAME cond? ":" effect (";" effect)*
+rule: "on" NAME cond? ":" (effect (";" effect)*)?
 cond: "if" expr
 ?effect: ref "=" expr -> assign
        | "!" ref -> emit
@@ -136,8 +136,13 @@ class Machine:
         self.tables, self.cells, self.rules = {}, {}, {}
         for node in tree.children:
             getattr(self, "_" + node.data)(node, tables or {})
-        self.state = {name: np.zeros(lanes, dtype=np.int64) for name, (lanes, _, _) in self.cells.items()}
+        self.state = {
+            name: np.array(tables[name] if tables and name in tables else [0] * lanes, dtype=np.int64)
+            for name, (lanes, _, _) in self.cells.items()
+        }
         self.writes, self.frames, self.fuel = [], 0, 0
+        self.rules.setdefault(INIT, [])
+        self.rules.setdefault(FRAME, [])
         self.raise_(INIT)
 
     def _table(self, node, given):
@@ -161,7 +166,7 @@ class Machine:
 
     def _rule(self, node, _):
         name, *rest = node.children
-        cond = rest.pop(0).children[0] if rest[0].data == "cond" else None
+        cond = rest.pop(0).children[0] if rest and rest[0].data == "cond" else None
         self.rules.setdefault(str(name), []).append((cond, rest))
 
     def value(self, node, lane):
@@ -189,20 +194,29 @@ class Machine:
 
     def _lane(self, name, index, lane):
         """The lane of cell ``name`` a reference means: the one given, else the rule's own."""
-        if index is not None:
-            return index
-        return lane if self.cells[name][0] > 1 else 0
+        if index is None:
+            return lane if self.cells[name][0] > 1 else 0
+        if not 0 <= index < self.cells[name][0]:
+            raise IndexError(f"{name}[{index}] is outside its {self.cells[name][0]} lanes")
+        return index
 
     def raise_(self, trigger, lane=0):
-        """Fire the first rule of ``trigger`` whose condition holds in ``lane``."""
-        for cond, effects in self.rules.get(trigger, ()):
-            if cond is None or self.value(cond, lane):
-                self.fuel -= 1
-                if self.fuel < -self.budget:
-                    raise RecursionError(f"{trigger} does not end")
-                for effect in effects:
-                    self._effect(effect, lane)
-                return
+        """Fire the first rule of ``trigger`` whose condition holds in ``lane``, and where its
+        last effect raises a trigger, that one's after it."""
+        while trigger is not None:
+            rules = self.rules[trigger]
+            self.fuel -= 1
+            if self.fuel < -self.budget:
+                raise RecursionError(f"{trigger} does not end")
+            trigger = None
+            effects = next((e for cond, e in rules if cond is None or self.value(cond, lane)), ())
+            for effect in effects[:-1]:
+                self._effect(effect, lane)
+            if effects and effects[-1].data == "emit":
+                trigger, index = self._target(effects[-1], lane)
+                lane = lane if index is None else index
+            elif effects:
+                self._effect(effects[-1], lane)
 
     @property
     def budget(self):
@@ -210,10 +224,14 @@ class Machine:
         rows = sum(len(rows) for _, rows in self.tables.values())
         return sum(map(len, self.rules.values())) * (1 + rows)
 
-    def _effect(self, effect, lane):
+    def _target(self, effect, lane):
+        """The name an effect is to and the lane it gives, if any."""
         ref = effect.children[0]
-        name = str(ref.children[0])
         index = self.value(ref.children[1].children[0], lane) if len(ref.children) > 1 else None
+        return str(ref.children[0]), index
+
+    def _effect(self, effect, lane):
+        name, index = self._target(effect, lane)
         if effect.data == "emit":
             self.raise_(name, lane if index is None else index)
             return
