@@ -16,7 +16,8 @@ from pycparser import c_ast
 from tqdm import tqdm
 from wayward_eagle import c
 
-from .model import Machine
+from .model import LANE, Machine
+from .shrink import shrink
 
 INCLUDE = Path(__file__).parent / "include"
 #: The bits of a C type and whether it is signed.
@@ -60,6 +61,28 @@ def place(node):
     except (KeyError, AttributeError):
         (name, at), by = place(node.right), fold(node.left)
     return name, FOLD[node.op](at, by)
+
+
+def plus(left, right):
+    """The sum of two expressions as text, a number where both are and nothing added for 0."""
+    if left.isdecimal() and right.isdecimal():
+        return str(int(left) + int(right))
+    return left if right == "0" else right if left == "0" else f"({left} + {right})"
+
+
+def closed(steps, inside=frozenset()):
+    """Whether control leaves ``steps`` only at their end: no return, goto or label among
+    them, and no break or continue but of a loop or switch that is ``inside`` them."""
+    for kind, *step in steps:
+        if kind in ("return", "goto", "label") or kind in ("break", "continue") and kind not in inside:
+            return False
+        if kind == "if" and not (closed(step[1], inside) and closed(step[2], inside)):
+            return False
+        if kind == "loop" and not closed(step[0] + step[1], inside | {"break", "continue"}):
+            return False
+        if kind == "switch" and not all(closed(body, inside | {"break"}) for _, body in step[1]):
+            return False
+    return True
 
 
 def type_of(node):
@@ -157,7 +180,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         self.unit = load(case)
         self.storage, self.found = views(self.unit, case)
         self.fields, self.params, self.cells, self.tables, self.rules = {}, {}, {IO: "[65536] @ v"}, {}, {}
-        self.data, self.fn, self.fresh, self.consts, self.pointers = {}, "", count(), {}, {}
+        self.data, self.fn, self.fresh, self.consts, self.pointers, self.lane = {}, "", count(), {}, {}, {}
         self.sizes = {name: (len(rows), bits // 8) for name, (rows, bits) in self.storage.items()}
         decls = [n for n in (*load(case, "lift.h").ast.ext, *self.unit.ast.ext) if isinstance(n, c_ast.Decl)]
         for node in decls:
@@ -184,12 +207,15 @@ class Lift:  # pylint: disable=too-many-instance-attributes
     def _define(self, defs):
         """Add the rules of the functions ``defs`` and of the two entries."""
         for node in defs:
-            args = node.decl.type.args
-            self.params[node.decl.name] = [p for p in (args.params if args else ()) if p.name]
+            args, name = node.decl.type.args, node.decl.name
+            self.params[name] = [p for p in (args.params if args else ()) if p.name]
+            kept = [p.name for p in self.params[name] if p.name not in c.writes(node.body)]
+            self.lane[name] = kept[0] if kept and name not in ENTRIES.values() else None
         for node in defs:
             self.fn = node.decl.name
             for param in self.params[self.fn]:
-                self.cell(param)
+                if param.name != self.lane[self.fn]:
+                    self.cell(param)
             if type_of(node.decl.type) != "void":
                 self.cells[f"{self.fn}_ret"] = f":{TYPES[type_of(node.decl.type)][0]}"
             self.rule(self.fn, None, self.seq(self.st(node.body), [], (None, None)))
@@ -242,17 +268,17 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             return self.pointer(node.expr, pre)
         sides = (node.left, node.right) if anchors(node.left, self.storage) else (node.right, node.left)
         (unit, at), by = self.pointer(sides[0], pre), self.ex(sides[1], pre)
-        return unit, f"({at} {node.op} {by})"
+        return unit, plus(at, by) if node.op == "+" else f"({at} - {by})"
 
     def ref(self, node, pre):
         """The reference an indexed or row access is."""
         if isinstance(node, c_ast.StructRef):
             unit, at = self.pointer(node.name.expr, pre)
-            return f"{unit}[({at} + {self.fields[node.name.to_type.type.type.type.name][node.field.name]})]"
+            return f"{unit}[{plus(at, str(self.fields[node.name.to_type.type.type.type.name][node.field.name]))}]"
         if isinstance(node.name, c_ast.ArrayRef) and getattr(node.name.name, "name", None) in self.pointers:
             return self.through(node, pre)
         unit, at = self.pointer(node.name, pre)
-        return f"{unit}[({at} + {self.ex(node.subscript, pre)})]"
+        return f"{unit}[{plus(at, self.ex(node.subscript, pre))}]"
 
     def through(self, node, pre):
         """The value read through a table of pointers: a cell it is chosen into by the row."""
@@ -267,6 +293,8 @@ class Lift:  # pylint: disable=too-many-instance-attributes
 
     def place(self, node, pre):
         """The reference a C lvalue is."""
+        if isinstance(node, c_ast.ID) and node.name == self.lane.get(self.fn):
+            return LANE
         if isinstance(node, c_ast.ID):
             local = f"{self.fn}_{node.name}"
             return local if local in self.cells else self.consts.get(node.name, node.name)
@@ -281,8 +309,14 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         elif name == "io_read":
             return f"{IO}[{values[0]}]"
         else:
-            pre += [("set", f"{name}_{p.name}", v) for p, v in zip(self.params.get(name, ()), values)]
-            pre.append(("call", name))
+            given = dict(zip((p.name for p in self.params.get(name, ())), values))
+            lane = given.pop(self.lane.get(name), LANE)
+            pre += [("set", f"{name}_{p}", v) for p, v in given.items()]
+            bits = next((TYPES[type_of(p)][0] for p in self.params.get(name, ()) if p.name == self.lane.get(name)), 8)
+            small = lane.isdecimal() or int(self.cells.get(lane, ":64")[1:]) <= bits
+            pre.append(
+                ("call", name if lane == LANE else f"{name}[{lane if small else f'({lane} & {(1 << bits) - 1})'}]")
+            )
         return f"{name}_ret"
 
     def either(self, node, pre):
@@ -413,6 +447,10 @@ class Lift:  # pylint: disable=too-many-instance-attributes
                 then = [f"!{step[0]}"]
             elif kind in ("break", "continue", "return", "goto"):
                 then = {"break": loop[0], "continue": loop[1], "return": []}.get(kind, [f"!{(step or [0])[0]}"])
+            elif closed([(kind, *step)]):
+                name = self.new(kind)
+                self.control(name, kind, step, [], loop)
+                then = [f"!{name}"] + then
             else:
                 name = self.new(kind)
                 if len(then) > 1:
@@ -427,6 +465,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         if kind == "if":
             self.rule(name, step[0], self.seq(step[1], then, loop))
             self.rule(name, None, self.seq(step[2], then, loop))
+            self.rules[name] = self.rules[name][: 1 + bool(self.rules[name][1][1])]
         elif kind == "loop":
             again = [f"!{name}_step"] if step[1] else [f"!{name}"]
             self.rule(name, None, self.seq(step[0], again, (then, again)))
@@ -448,13 +487,14 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             for trigger, rules in self.rules.items():
                 for _, effects in rules:
                     for effect in effects:
-                        sites.setdefault(effect[1:], []).append((trigger, effects))
+                        sites.setdefault(effect[1:].split("[")[0], []).append((trigger, effects, effect))
             for name in [t for t in self.rules if t not in sites and t not in ENTRIES]:
                 del self.rules[name]
             once = (
                 (t, sites[t][0][1])
                 for t, rules in self.rules.items()
-                if len(rules) == 1 and rules[0][0] is None and len(sites.get(t, ())) == 1 and sites[t][0][0] != t
+                if len(rules) == 1 and rules[0][0] is None and len(sites.get(t, ())) == 1
+                if sites[t][0][0] != t and sites[t][0][2] == f"!{t}"
             )
             name, at = next(once, (None, None))
             if name is None:
@@ -511,10 +551,11 @@ def main(argv=None):
     parser.add_argument("--check", type=int, default=0, help="frames to hold to the compiled C")
     args = parser.parse_args(argv)
     lift = Lift(args.case)
-    args.out.write_text(lift.text)
+    text = shrink(lift.text)
+    args.out.write_text(text)
     args.out.with_suffix(".json").write_text(json.dumps(lift.data))
     if args.check:
-        got, want = Machine(lift.text, lift.data).run(args.check), reference(args.case, args.check)
+        got, want = Machine(text, lift.data).run(args.check), reference(args.case, args.check)
         same = len(got) == len(want) and (got == want).all()
         differs = next(
             (i for i, (g, w) in enumerate(zip(got.tolist(), want.tolist())) if g != w), min(len(got), len(want))

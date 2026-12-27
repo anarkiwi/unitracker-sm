@@ -27,8 +27,8 @@ To read a lift as a machine and hold it to its C:
 
 - [The representation](docs/model.md): its three components, their meaning, and how the
   parts of a tracker are written with them.
-- [From a lift](docs/lift.md): how the C of a lift becomes a machine, and how the machine is
-  held to it.
+- [From a lift](docs/lift.md): how the C of a lift becomes a machine, how the machine is
+  shrunk, and how it is held to the C.
 - [The players worked on](docs/corpus.md): how the most complex players of the lift
   archive are chosen, and the list.
 

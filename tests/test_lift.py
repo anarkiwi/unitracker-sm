@@ -62,13 +62,25 @@ def test_names_that_share_bytes_are_one(lift):
 
 
 def test_a_trigger_is_left_only_where_control_divides(lift):
-    raised = [e for rules in lift.rules.values() for _, effects in rules for e in effects]
+    raised = [e[1:] for rules in lift.rules.values() for _, effects in rules for e in effects if e[0] == "!"]
     for name, rules in lift.rules.items():
         if name not in ("init", "frame"):
-            assert f"!{name}" in raised
-            assert (
-                len(rules) > 1 or rules[0][0] is not None or raised.count(f"!{name}") > 1 or f"!{name}" in rules[0][1]
-            )
+            sites = [r for r in raised if r.split("[")[0] == name]
+            alone = len(rules) == 1 and rules[0][0] is None and f"!{name}" not in rules[0][1]
+            assert sites and not (alone and sites == [name])
+
+
+def test_a_parameter_nothing_stores_to_is_the_lane(lift):
+    assert lift.lane["cgen_play_step"] == "v3"
+    assert "cgen_play_step_v3" not in lift.cells
+    assert any(
+        e.startswith("!cgen_play_step[") for rules in lift.rules.values() for _, effects in rules for e in effects
+    )
+
+
+def test_control_with_one_way_out_has_no_trigger_for_what_follows(lift):
+    assert not any(name.endswith("_then") for name in lift.rules)
+    assert "cgen_play_step_L1" in lift.rules
 
 
 def test_an_index_outside_the_song_is_an_error(lift):
