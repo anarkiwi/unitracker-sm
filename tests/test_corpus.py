@@ -7,23 +7,28 @@ import sqlite3
 from unitracker_sm import corpus
 
 MEMORY = {
-    "sites": [
-        {"store": True, "addresses": [10, 17, 24]},
-        {"store": False, "addresses": [10, 17, 24]},
-        {"store": True, "addresses": [30]},
-        {"store": False, "addresses": [40]},
-        {"store": True, "addresses": [0xD400]},
-        {"store": False, "addresses": [0xD400]},
-    ],
+    "sites": [{"addresses": [10, 17, 24]}, {"addresses": [10]}, {"addresses": [30]}],
     "pointers": [{"targets": [100, 200]}, {"targets": [200, 100]}, {"targets": [300]}],
-    "splits": [{"low": 1, "high": 2, "entries": 96}],
     "patches": [{"pc": 5}, {"pc": 9}],
 }
+MOVES = {
+    "cells": {
+        "10": {"role": "cursor"},
+        "17": {"role": "cursor"},
+        "24": {"role": "cursor"},
+        "30": {"role": "sweep"},
+        "31": {"role": "sweep", "lows": [30]},
+        "40": {"role": "flag"},
+    },
+    "words": {"50": {"role": "accumulator", "high": 51}},
+    "elements": {"60": {"role": "counter"}, "70": {"role": "latch"}},
+}
 SOURCE = "void f(int a) { if (a) { while (a--) {} } }\nvoid g(int a) { if (a && a > 2) {} }\n"
+EMPTY = {"cells": {}, "words": {}, "elements": {}}
 
 
-def test_measure_counts_each_component():
-    assert corpus.measure(MEMORY, SOURCE) == (1, 2, 1, 4, 2)
+def test_measure_counts_voices_and_words_once():
+    assert corpus.measure(MOVES, MEMORY, SOURCE) == (1, 1, 2, 2, 2, 4, 2)
 
 
 def test_fronts_layer_by_dominance():
@@ -31,41 +36,44 @@ def test_fronts_layer_by_dominance():
     assert corpus.fronts(points).tolist() == [0, 0, 0, 1, 2, 0]
 
 
-def archive(tmp_path, rows):
-    """An archive of ``rows`` of case, family, outcome and memory evidence, or none."""
+def run(tmp_path, rows):
+    """A run of ``rows`` of case, family, outcome, state moves and memory evidence."""
+    files = {}
     with sqlite3.connect(tmp_path / "results.sqlite") as table:
-        table.execute("create table results (id text primary key, payload text not null)")
-        for case, family, outcome, memory in rows:
-            row = {"family": family, "path": f"{case}.sid", "interrupt": False}
-            payload = {"row": row, "replay": {"outcome": outcome} if outcome else None}
-            table.execute("insert into results values (?, ?)", (f"run/{case}", json.dumps(payload)))
-            (tmp_path / "run" / case).mkdir(parents=True)
-            (tmp_path / "run" / case / corpus.SOURCE).write_text(SOURCE)
+        table.execute("create table rows (stack, stage, tune, row, primary key (stack, stage, tune))")
+        for case, family, outcome, moves, memory in rows:
+            files[case] = {"family": family, "path": f"{case}.sid"}
+            table.execute("insert into rows values ('B', 'lift', ?, '{}')", (case,))
+            table.execute("insert into rows values ('B', 'replay', ?, ?)", (case, json.dumps({"outcome": outcome})))
+            folder = tmp_path / "lifts" / "B" / case
+            folder.mkdir(parents=True)
+            (folder / corpus.SOURCE).write_text(SOURCE)
+            (folder / corpus.INFO).write_text(json.dumps({"state_moves": moves} if moves else {}))
             if memory:
-                (tmp_path / "run" / case / corpus.MEMORY).write_text(json.dumps(memory))
-    return tmp_path / "results.sqlite"
+                (folder / corpus.MEMORY).write_text(json.dumps(memory))
+    (tmp_path / "all.json").write_text(json.dumps({"files": files}))
+    return [str(tmp_path), "B", str(tmp_path / "all.json"), "-o", str(tmp_path / "players.json"), "-j", "1"]
 
 
 def test_main_keeps_one_lift_a_family_and_only_replayed_ones(tmp_path):
     small = MEMORY | {"pointers": [], "patches": []}
     patched = small | {"patches": [{"pc": k} for k in range(9)]}
-    results = archive(
+    args = run(
         tmp_path,
         [
-            ("a1", "A", "ok", small),
-            ("a2", "A", "ok", MEMORY),
-            ("b1", "B", "ok", small),
-            ("c1", "C", "writes differ", MEMORY),
-            ("d1", "D", None, MEMORY),
-            ("e1", "E", "ok", None),
-            ("f1", "F", "ok", patched),
+            ("a1", "A", "ok", MOVES, small),
+            ("a2", "A", "ok", MOVES, MEMORY),
+            ("b1", "B", "ok", MOVES, small),
+            ("c1", "C", "writes differ", MOVES, MEMORY),
+            ("e1", "E", "ok", None, None),
+            ("f1", "F", "ok", MOVES, patched),
+            ("g1", "G", "ok", EMPTY, MEMORY),
         ],
     )
-    out = tmp_path / "players.json"
-    corpus.main([str(tmp_path), str(results), "-o", str(out), "-j", "1", "--fronts", "9"])
-    report = json.loads(out.read_text())
-    assert (report["measured"], report["unmeasured"]) == (4, 1)
+    corpus.main(args + ["--fronts", "9"])
+    report = json.loads((tmp_path / "players.json").read_text())
+    assert [report[k] for k in ("measured", "families", "no view", "empty view")] == [4, 3, 1, 1]
     assert [(p["case"], p["front"]) for p in report["players"]] == [("a2", 0), ("f1", 0), ("b1", 1)]
-    assert report["players"][0] | {"streams": 2, "patches": 2, "path": "a2.sid"} == report["players"][0]
-    corpus.main([str(tmp_path), str(results), "-o", str(out), "-j", "1"])
-    assert [p["family"] for p in json.loads(out.read_text())["players"]] == ["A", "F"]
+    assert report["players"][0] | {"cursors": 1, "streams": 2, "patches": 2, "path": "a2.sid"} == report["players"][0]
+    corpus.main(args)
+    assert [p["family"] for p in json.loads((tmp_path / "players.json").read_text())["players"]] == ["A", "F"]
