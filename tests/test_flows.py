@@ -27,7 +27,7 @@ on voice: ctrl = wave[pos]; pulse = held + 1; pos = pos + 1
 
 @pytest.fixture(name="run", scope="module")
 def _run():
-    return flows(TEXT, {}, 12)
+    return flows(TEXT, {}, None, 12)
 
 
 def test_a_table_is_known_by_the_register_its_rows_reach(run):
@@ -65,3 +65,13 @@ def test_main_prints_how_many_rows_went_where(tmp_path, capsys):
     (tmp_path / "m.json").write_text("{}")
     main([str(tmp_path / "m.usm"), "12"])
     assert '"54276": 3' in capsys.readouterr().out
+
+
+def test_a_table_that_is_another_from_some_rows_on_is_noted_as_the_other():
+    text = TEXT.replace("table song", "table late = 0x41 0x21 0xFF\ntable song").replace(
+        "ctrl = wave[pos]", "ctrl = late[pos - 2]"
+    )
+    text = text.replace("on init: pos = 1", "on init: pos = 2").replace("3 0 1", "3 0 2")
+    run = flows(text, {}, {"late": ("wave", 2)}, 12)
+    assert run.found["reg"]["wave"] == {0xD404: {2, 3}}
+    assert "late" not in run.reads and run.reads["wave"][frozenset({"next"})] == {0: {2, 3, 4}}

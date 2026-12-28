@@ -17,6 +17,7 @@ from pygoattracker.sid import WAVE_NEW, WAVE_NONE
 
 from unitracker_sm import Machine
 from unitracker_sm.flows import flows
+from unitracker_sm.lift import header as header_of
 
 SID, VOICES, VOICE = 0xD400, 3, 7
 #: The registers of a voice by what they set, those of the filter, and pulse width's high byte.
@@ -34,13 +35,18 @@ class Roles:
     """The tables of a traced machine by what they are of a GoatTracker 2 song."""
 
     def __init__(self, machine):
-        self.machine, self.tables = machine, list(machine.tables)
-        self.pool = max((t for t in self.tables if t in self.into(t)), key=lambda t: len(self.into(t)))
+        self.machine, self.tables = machine, [t for t in machine.tables if t not in machine.same]
+        named = dict(
+            zip(("songlo", "songhi"), (t for t in self.tables if len(self.into(t)) == 1 > len(self.through(t))))
+        )
+        (named["orders"],) = self.into(named["songlo"])
+        named["patlo"], named["pathi"] = (t for t in self.tables if self.through(t) == {named["orders"]})
+        (named["patterns"],) = self.into(named["patlo"])
+        self.pool = named["patterns"]
         pitch = [t for t in self.tables if self.reg(t) and self.reg(t) <= FREQ]
         ctrl = [t for t in self.tables if self.reg(t) == CTRL and t != self.pool]
-        named = {"ad": self.one(t for t in self.tables if self.reg(t) == AD)}
+        named["ad"] = self.one(t for t in self.tables if self.reg(t) == AD)
         named["sr"] = self.one(t for t in self.tables if self.reg(t) == SR)
-        named["songlo"], named["songhi"] = (t for t in self.tables if self.into(t) == {self.pool} and t != self.pool)
         named["wavel"] = self.one(t for t in ctrl if self.through(t) - {t, self.pool})
         named["first"] = self.one(t for t in ctrl if t != named["wavel"])
         named["waver"] = self.one(t for t in self.through(named["wavel"]) if t in self.into(t))
@@ -51,7 +57,7 @@ class Roles:
         named["speedl"], named["speedr"] = (t for t in pitch if named["waver"] not in self.through(t))
         for column, left in (("pulse", "pulsel"), ("filt", "filtl"), ("vib", "speedl")):
             named[column] = self.one(t for t in self.through(named[left]) if not self.reg(t) and t != self.pool)
-        rest = (t for t in self.tables if self.pool in self.through(t) and t not in {*named.values(), self.pool})
+        rest = (t for t in self.tables if self.pool in self.through(t) and t not in named.values())
         named["vibdelay"], named["gate"] = rest
         self.named = named
 
@@ -91,27 +97,24 @@ class Roles:
         return size
 
     def streams(self):
-        """``(memory, orderlists, patterns)``: the pool at the addresses its pointers hold,
-        with where each orderlist and each pattern starts."""
-        pool, lists = self.machine.tables[self.pool][1][:, 0], [self.named["songlo"], self.named["songhi"]]
-        ordered = [reads for made, reads in self.machine.reads[self.pool].items() if made & set(lists)]
-        base = min(b for reads in ordered for b in reads)
-        pointers = sorted(
-            self.machine.found["index"][self.pool][self.pool]
-            - set().union(*(r for reads in ordered for r in reads.values()))
-        )
-        memory = bytearray(1 << 16)
-        memory[-base : len(pool) - base] = bytes(pool.tolist())
-        low, high = (self.machine.tables[t][1][:, 0].tolist() for t in lists)
-        half = len(pointers) // 2
-        patterns = [int(pool[h]) << 8 | int(pool[l]) for l, h in zip(pointers[:half], pointers[half:])]
-        return memory, [h << 8 | l for l, h in zip(low, high)], patterns
+        """``(memory, orderlists, patterns)``: the orderlists and the patterns at the addresses
+        their pointers hold, with where each starts."""
+        memory, starts = bytearray(1 << 16), []
+        for rows, *pointers in (("orders", "songlo", "songhi"), ("patterns", "patlo", "pathi")):
+            lists = [self.named[role] for role in pointers]
+            reads = self.machine.reads[self.named[rows]].items()
+            base = -min(b for made, found in reads if made & set(lists) for b in found)
+            part = bytes(self.machine.tables[self.named[rows]][1][:, 0].tolist())
+            memory[base : base + len(part)] = part
+            low, high = (self.machine.tables[t][1][:, 0].tolist() for t in lists)
+            starts.append([h << 8 | l for l, h in zip(low, high)])
+        return memory, starts
 
 
 def decoded(machine, build, header):
     """The song of a traced machine, as pygoattracker decodes it."""
     roles = Roles(machine)
-    memory, orders, patterns = roles.streams()
+    memory, (orders, patterns) = roles.streams()
     at, size = {"ins": BASE}, {"ins": roles.lay(memory, BASE, COLUMNS)}
     end = BASE + len(COLUMNS) * size["ins"]
     for left, right in PAIRS:
@@ -130,6 +133,27 @@ def decoded(machine, build, header):
     )
 
 
+def joined(data, placed):
+    """Views that share bytes as one table: ``data`` with the first of them bound to the bytes
+    of them all, and ``{view: (first, rows on)}`` of the rest. ``placed`` is ``{view:
+    (storage, offset, length)}`` of the tables."""
+    data, same, first, end = dict(data), {}, None, 0
+    for name in sorted(placed, key=lambda name: placed[name][:2]):
+        base, at, size = placed[name]
+        if first is None or placed[first][0] != base or at >= end:
+            first, end = name, at
+        else:
+            same[name] = (first, at - placed[first][1])
+        data[first] = data[first][: end - placed[first][1]] + data[name][max(end - at, 0) :]
+        end = max(end, at + size)
+    return data, same
+
+
+def views_of(machine, lift):
+    """``{table: (storage, offset, length)}`` of the tables of a machine by the header of its lift."""
+    return {name: view for name, view in (header_of(lift) if lift else {}).items() if name in machine.tables}
+
+
 def played(tune, frames):
     """The registers after each of ``frames`` frames of pygoattracker's player of a song."""
     state, found = {}, []
@@ -145,9 +169,8 @@ def ran(writes, frames):
     row = next(rows, None)
     for frame in range(1, frames + 1):
         while row is not None and row[0] == frame:
-            state[row[1] - SID] = (
-                row[2] & 15 if (row[1] - SID) % VOICE == PULSE_HI and row[1] < SID + VOICES * VOICE else row[2]
-            )
+            reg, voiced = row[1] - SID, row[1] < SID + VOICES * VOICE
+            state[reg] = row[2] & 15 if voiced and reg % VOICE == PULSE_HI else row[2]
             row = next(rows, None)
         found.append(dict(state))
     return found
@@ -161,12 +184,14 @@ def main(argv=None):
     parser.add_argument("frames", type=int)
     parser.add_argument("-o", "--out", type=Path, required=True, help="the .sng to write")
     parser.add_argument("--nohr", type=int, help="the first instrument without hard restart, a constant of the player")
+    parser.add_argument("--lift", type=Path, help="the lift, whose header says which tables share bytes")
     parser.add_argument("--legato", type=int, help="the first legato instrument, a constant of the player")
     args = parser.parse_args(argv)
     text, data = args.machine.read_text(), json.loads(args.machine.with_suffix(".json").read_text())
     first = read_sng(args.song)
     header = argparse.Namespace(name=first.name, author=first.author, released=first.copyright)
-    back = decoded(flows(text, data, args.frames), PlayerBuild(firstnohr=args.nohr, firstlegato=args.legato), header)
+    build = PlayerBuild(firstnohr=args.nohr, firstlegato=args.legato)
+    back = decoded(flows(text, *joined(data, views_of(Machine(text, data), args.lift)), args.frames), build, header)
     args.out.write_bytes(build_sng(back.to_song()))
     theirs, again = played(first, args.frames), played(read_sng(args.out), args.frames)
     mine = ran(Machine(text, data).run(args.frames), args.frames)

@@ -6,7 +6,7 @@ the machine, and let the library compare. `tools/goattracker_roundtrip.py` does 
 for GoatTracker 2 with [pygoattracker](https://github.com/anarkiwi/pygoattracker)
 (`pip install -e ".[goattracker]"`).
 
-    python tools/goattracker_roundtrip.py MACHINE.usm SONG.sng FRAMES -o BACK.sng
+    python tools/goattracker_roundtrip.py MACHINE.usm SONG.sng FRAMES -o BACK.sng --lift CASE
 
 `SONG.sng` is the song the tune was packed from (`pygoattracker.pack_song`), `MACHINE.usm`
 the machine of the tune's lift. The command fails unless pygoattracker's player plays
@@ -41,8 +41,13 @@ called in the lift:
 | pulse, filter tables | rows reach only pulse width, only the filter's registers |
 | frequency, speed tables | rows reach frequency; the note table indexes the frequency table |
 | pointer columns of the instruments | rows index the tables above |
-| song table | rows index only the pool |
-| the pool of orderlists and patterns | indexes itself and most others; its pattern pointers are its rows that index it and are no orderlist's |
+| song table | rows index one table and nothing indexes them |
+| orderlists | the table the song table indexes |
+| pattern pointers, patterns | the tables only the orderlists index, and the table those index |
+
+A lift may name the same bytes by more than one view, a table and the same table from its
+second row; they are separate tables of the machine. With `--lift` the header says which
+tables share bytes, and their rows are noted as rows of the first.
 
 Tables that go the same way are told apart by their order in the text: the left and right
 of a pair, the low and high bytes of a pointer, vibrato delay and gate timer. A table's first

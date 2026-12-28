@@ -26,10 +26,12 @@ class Flows(Machine):
     register at address ``where`` (``reg``), tested by a rule of trigger ``where``
     (``test``), stored to cell ``where`` from an expression that reads that cell (``step``)
     or used in an index of table or cell ``where`` (``index``). ``reads[table][sources]`` is
-    ``{bias: rows}`` of the reads of ``table`` at an index made of the tables ``sources``."""
+    ``{bias: rows}`` of the reads of ``table`` at an index made of the tables ``sources``.
+    ``same`` is ``{table: (table, rows)}`` of the tables that are another from so many rows
+    on, whose rows are noted as the other's."""
 
-    def __init__(self, source, tables=None):
-        self.came, self.found, self.reads = {}, {}, {}
+    def __init__(self, source, tables=None, same=None):
+        self.came, self.found, self.reads, self.same = {}, {}, {}, same or {}
         super().__init__(source, tables)
 
     def note(self, how, sources, where):
@@ -50,11 +52,14 @@ class Flows(Machine):
             return NONE
         at = self.value(index.children[0], lane) if index else None
         through = self.sources(index.children[0], lane) if index else NONE
-        self.note("index", through, name)
+        one, rows = self.same.get(name, (name, 0))
+        self.note("index", through, one)
         if name in self.tables:
             made = frozenset(table for table, _ in through)
-            self.reads.setdefault(name, {}).setdefault(made, {}).setdefault(bias(index.children[0]), set()).add(at)
-            return frozenset(((name, at),))
+            self.reads.setdefault(one, {}).setdefault(made, {}).setdefault(bias(index.children[0]) + rows, set()).add(
+                at + rows
+            )
+            return frozenset(((one, at + rows),))
         if own is not None:
             own.append((name, self._lane(name, at, lane)))
         return self.came.get((name, self._lane(name, at, lane)), NONE)
@@ -76,9 +81,10 @@ class Flows(Machine):
         super()._effect(effect, lane)
 
 
-def flows(text, data, frames):
-    """The machine of ``text`` bound to ``data`` after a run of ``frames``, its flows noted."""
-    machine = Flows(text, data)
+def flows(text, data, same, frames):
+    """The machine of ``text`` bound to ``data`` after a run of ``frames``, its flows noted,
+    the rows of the tables ``same`` as those of others."""
+    machine = Flows(text, data, same)
     machine.run(frames)
     return machine
 
@@ -89,7 +95,8 @@ def main(argv=None):
     parser.add_argument("machine", type=Path, help="the text of a machine, its data in the .json beside")
     parser.add_argument("frames", type=int)
     args = parser.parse_args(argv)
-    found = flows(args.machine.read_text(), json.loads(args.machine.with_suffix(".json").read_text()), args.frames)
+    data = json.loads(args.machine.with_suffix(".json").read_text())
+    found = flows(args.machine.read_text(), data, None, args.frames)
     shown = {
         how: {table: {str(where): len(rows) for where, rows in to.items()} for table, to in tables.items()}
         for how, tables in found.found.items()
