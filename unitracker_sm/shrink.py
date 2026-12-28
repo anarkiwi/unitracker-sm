@@ -5,7 +5,7 @@ from collections import Counter
 from lark import Lark, Token, Tree
 from lark.reconstruct import Reconstructor
 
-from .model import FRAME, GRAMMAR, INIT
+from .model import FRAME, GRAMMAR, INIT, evaluate
 
 PARSER = Lark(GRAMMAR, parser="lalr", maybe_placeholders=False)
 PRINTER = Reconstructor(PARSER)
@@ -145,9 +145,88 @@ class Shrink:
             return True
         return False
 
+    def rules(self):
+        """The rules of each trigger, in turn."""
+        rules = {}
+        for rule in self.kind("rule"):
+            rules.setdefault(str(rule.children[0]), []).append(rule)
+        return rules
+
+    def drop(self, rule):
+        """Take a rule away, and with the last of a trigger the raises of it."""
+        name = str(rule.children[0])
+        self.tree.children.remove(rule)
+        if name in (INIT, FRAME) or name in self.rules():
+            return
+        for other in self.kind("rule"):
+            other.children = [
+                n for n in other.children if not (isinstance(n, Tree) and n.data == "emit" and head(n) == name)
+            ]
+
+    def settle(self):
+        """Take a comparison with 0 of what is 0 or 1 as that, a condition that reads nothing
+        as what it comes to, and the rules after one of their trigger with no condition away;
+        whether any was."""
+        done = False
+        for node in self.tree.iter_subtrees():
+            for at, kid in enumerate(node.children):
+                if isinstance(kid, Tree) and kid.data == "cmp" and kid.children[1:] == ["!=", "0"]:
+                    if isinstance(kid.children[0], Tree) and kid.children[0].data in TRUTH:
+                        node.children[at], done = kid.children[0], True
+        for rules in self.rules().values():
+            fires = True
+            for rule in rules:
+                cond = next(rule.find_data("cond"), None)
+                fixed = cond is not None and not list(cond.find_data("ref"))
+                if not fires or fixed and not evaluate(cond.children[0]):
+                    self.drop(rule)
+                elif fixed:
+                    rule.children.remove(cond)
+                done |= fixed or not fires
+                fires &= not (fixed or cond is None) or fixed and not evaluate(cond.children[0])
+        return done
+
+    def merge(self):
+        """Make one rule of two of a trigger that follow one another with the same effects, and
+        drop a last rule with none, and a trigger that has only that with its raises; whether
+        any was."""
+        for name, rules in self.rules().items():
+            for one, two in zip(rules, rules[1:]):
+                if effects(one) == effects(two):
+                    first, second = (next(rule.find_data("cond"), None) for rule in (one, two))
+                    if second is not None:
+                        second.children = [Tree("bor", [first.children[0], second.children[0]])]
+                    self.tree.children.remove(one)
+                    return True
+            if not effects(rules[-1]) and (len(rules) > 1 or name not in (INIT, FRAME)):
+                self.drop(rules[-1])
+                return True
+        return False
+
+    def reached(self):
+        """Drop the rules of triggers that nothing ``init`` or ``frame`` raises raises; whether
+        any was."""
+        rules, seen, todo = self.rules(), set(), [INIT, FRAME]
+        while todo:
+            name = todo.pop()
+            if name not in seen:
+                seen.add(name)
+                todo += [head(e) for rule in rules.get(name, ()) for e in rule.find_data("emit")]
+        lost = [rule for name in set(rules) - seen for rule in rules[name]]
+        self.tree.children = [n for n in self.tree.children if not any(n is rule for rule in lost)]
+        return bool(lost)
+
     def run(self):
         """Run the passes until none changes the machine; its text."""
-        while self.chain() or self.alias() or self.forward() or self.dead():
+        while (
+            self.settle()
+            or self.merge()
+            or self.reached()
+            or self.chain()
+            or self.alias()
+            or self.forward()
+            or self.dead()
+        ):
             pass
         return write(self.tree)
 

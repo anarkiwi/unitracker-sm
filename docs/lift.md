@@ -31,6 +31,7 @@ own harness, `cgen/harness.c`, which records its device writes.
 | a function | a trigger of its name |
 | a call | the cells of the parameters stored, then the trigger raised |
 | `if`, `&&`, `||`, `?:` | a trigger with a rule for each side that does anything |
+| `&&`, `||` whose sides store nothing and whose second reads no memory | `&`, `|` of the two sides as 0 or 1 |
 | `switch` | a trigger with a rule a case, each raising the case's trigger |
 | a loop | a trigger whose rule ends by raising it |
 | a loop that only counts a variable through known numbers | a trigger of its body, raised once in the lane of each number, the variable the lane |
@@ -52,6 +53,12 @@ it does:
 - a trigger whose one rule only raises another is that other;
 - a value stored to a cell that only the next effect reads, once, is written where it is
   read, narrowed to the cell's bits unless it is known to fit;
+- a condition that reads nothing is what it comes to, and the rules after a rule with no
+  condition go;
+- rules of a trigger that follow one another with the same effects are one rule, as the cases
+  of a `switch` that share a body are;
+- a last rule with no effect goes, and a trigger left with no rule goes with its raises;
+- the rules of a trigger nothing raises go;
 - a cell nothing reads goes, with the stores to it.
 
 A loop only counts where its variable starts at a number, is stepped by one statement and
