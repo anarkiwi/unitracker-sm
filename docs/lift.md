@@ -56,7 +56,8 @@ it does:
 
 A loop only counts where its variable starts at a number, is stepped by one statement and
 tested against numbers, nothing else in the function stores to it or reads it, and control
-leaves its body only at the end (`unitracker_sm.counted`). The voices of a player are such a
+leaves its body only at the end; inside another such loop it stays a loop
+(`unitracker_sm.counted`). The voices of a player are such a
 loop, so a frame's rule raises the voice's trigger in lane 0, 1 and 2.
 
 `--check` holds the shrunk machine to the C.

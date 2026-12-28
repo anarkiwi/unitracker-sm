@@ -64,3 +64,8 @@ def test_a_break_or_continue_of_an_inner_loop_or_switch_is_no_way_out(tmp_path):
     inner = "while (m[v]) { m[v]--; if (m[0]) { break; } continue; } switch (m[v]) { case 1: break; }"
     body = "for (uint8_t v = 0; v != 2; v++) { " + inner + " }"
     assert loops(body, tmp_path) == ([("v", [0, 1])], 0)
+
+
+def test_a_counting_loop_inside_another_is_left(tmp_path):
+    body = "for (uint8_t v = 0; v != 2; v++) { for (uint8_t w = 0; w != 2; w++) { m[w] = v; } }"
+    assert loops(body, tmp_path) == ([("v", [0, 1])], 0)

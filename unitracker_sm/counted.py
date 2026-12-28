@@ -61,9 +61,10 @@ def turns(loop, before, fold, bits):
 
 
 def counted(function, fold, bits):
-    """``({id(loop): (variable, values, body)}, ids of statements dropped)`` of the loops of a
-    C function that count a variable nothing else stores to or reads, control leaving their
-    bodies only at the end and by no jump from or to outside."""
+    """``{id(loop): (variable, values, body)}`` of the outermost loops of a C function that
+    count a variable nothing else stores to or reads, control leaving their bodies only at the
+    end and by no jump from or to outside; and ``{id(statement): None}`` of the statements
+    before them those loops take their start from."""
     found = {}
     for block in (n for n in c.walk(function.body) if isinstance(n, c_ast.Compound)):
         items = block.block_items or []
@@ -77,10 +78,12 @@ def counted(function, fold, bits):
             ):
                 found[id(loop)] = (loop, *got)
     everywhere = [n for n in c.walk(function.body) if isinstance(n, (c_ast.ID, c_ast.Goto, c_ast.Label))]
+    turned = {n: [got for got in found.values() if got[1] == n] for n in {got[1] for got in found.values()}}
+    turned = {n: loops for n, loops in turned.items() if alone(n, loops, everywhere)}
+    within = {id(n) for loops in turned.values() for *_, body, _ in loops for part in body for n in c.walk(part)}
     kept = {}
-    for name in {got[1] for got in found.values()}:
-        loops = [got for got in found.values() if got[1] == name]
-        if alone(name, loops, everywhere):
+    for name, loops in turned.items():
+        if not any(id(loop) in within for loop, *_ in loops):
             kept.update((id(loop), (name, values, body)) for loop, _, values, body, _ in loops)
             kept.update((id(dropped), None) for *_, dropped in loops if dropped is not None)
     return kept
