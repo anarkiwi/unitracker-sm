@@ -145,7 +145,7 @@ class Shrink:
             return True
         return False
 
-    def rules(self):
+    def triggered(self):
         """The rules of each trigger, in turn."""
         rules = {}
         for rule in self.kind("rule"):
@@ -156,7 +156,7 @@ class Shrink:
         """Take a rule away, and with the last of a trigger the raises of it."""
         name = str(rule.children[0])
         self.tree.children.remove(rule)
-        if name in (INIT, FRAME) or name in self.rules():
+        if name in (INIT, FRAME) or name in self.triggered():
             return
         for other in self.kind("rule"):
             other.children = [
@@ -173,7 +173,7 @@ class Shrink:
                 if isinstance(kid, Tree) and kid.data == "cmp" and kid.children[1:] == ["!=", "0"]:
                     if isinstance(kid.children[0], Tree) and kid.children[0].data in TRUTH:
                         node.children[at], done = kid.children[0], True
-        for rules in self.rules().values():
+        for rules in self.triggered().values():
             fires = True
             for rule in rules:
                 cond = next(rule.find_data("cond"), None)
@@ -190,7 +190,7 @@ class Shrink:
         """Make one rule of two of a trigger that follow one another with the same effects, and
         drop a last rule with none, and a trigger that has only that with its raises; whether
         any was."""
-        for name, rules in self.rules().items():
+        for name, rules in self.triggered().items():
             for one, two in zip(rules, rules[1:]):
                 if effects(one) == effects(two):
                     first, second = (next(rule.find_data("cond"), None) for rule in (one, two))
@@ -206,7 +206,7 @@ class Shrink:
     def reached(self):
         """Drop the rules of triggers that nothing ``init`` or ``frame`` raises raises; whether
         any was."""
-        rules, seen, todo = self.rules(), set(), [INIT, FRAME]
+        rules, seen, todo = self.triggered(), set(), [INIT, FRAME]
         while todo:
             name = todo.pop()
             if name not in seen:
