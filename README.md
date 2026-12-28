@@ -31,6 +31,8 @@ To read a lift as a machine and hold it to its C:
   shrunk, and how it is held to the C.
 - [The players worked on](docs/corpus.md): how the most complex players of the lift
   archive are chosen, and the list.
+- [Measuring a machine](docs/measure.md): its size, control, kept state and repeats,
+  beside the C: `python -m unitracker_sm.measure MACHINE.usm --c CASE`.
 
 ## Tests
 
