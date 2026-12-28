@@ -3,7 +3,7 @@
 import argparse
 import ctypes
 from importlib.util import find_spec
-from itertools import count
+from itertools import combinations, count
 import json
 import operator
 from pathlib import Path
@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 
+import networkx as nx
 import numpy as np
 from pycparser import c_ast
 from tqdm import tqdm
@@ -52,7 +53,7 @@ def fold(node, known=None):
     if isinstance(node, c_ast.Constant):
         return int(node.value.rstrip("uUlL"), 0)
     if isinstance(node, c_ast.ID):
-        return known[node.name]
+        return int(known[node.name])
     if isinstance(node, c_ast.Cast):
         value, (bits, signed) = fold(node.expr, known), TYPES.get(type_of(node.to_type), (0, False))
         value = value & ((1 << bits) - 1) if bits else value
@@ -104,32 +105,19 @@ def type_of(node):
     return node.names[-1]
 
 
-def load(case, name="lift.c"):
-    """The C file ``name`` of the lift in directory ``case``, read by wayward-eagle's clang."""
-    return c.load(Path(case) / name, include=[INCLUDE, case], args=["-DCGEN_HOST"])
+class Unbounded(ValueError):
+    """A C expression reaches memory other than through a named view with a length."""
 
 
-def fixed(node, storage):
-    """``(storage, offset)`` of a C expression that is a constant pointer into ``storage``."""
-    try:
-        base, at = place(node)
-    except (KeyError, AttributeError, TypeError):
-        return None
-    return (base, at) if base in storage and 0 <= at < len(storage[base][0]) else None
-
-
-def anchors(node, storage):
-    """``(storage, offset, bare)`` of each greatest constant pointer in a tree: where it points,
-    and whether it is the storage's own name."""
-    if fixed(node, storage):
-        return {(*fixed(node, storage), isinstance(node, c_ast.ID))}
-    return set().union(*(anchors(kid, storage) for kid in c.kids(node)))
-
-
-def stores(tree, storage):
-    """The anchors the C of ``tree`` stores through, those of an index left out."""
-    through = (n.name if isinstance(n, c_ast.ArrayRef) else n for n in map(c.stored, c.walk(tree)) if n is not None)
-    return set().union(*(anchors(n, storage) for n in through))
+def load(case, name="lift.c", text=None):
+    """The C file ``name`` of the lift in directory ``case``, or the C ``text`` beside it, read
+    by wayward-eagle's clang."""
+    with tempfile.TemporaryDirectory() as made:
+        path = Path(case) / name
+        if text is not None:
+            path = Path(made) / name
+            path.write_text(text)
+        return c.load(path, include=[INCLUDE, case], args=["-DCGEN_HOST"])
 
 
 def header(case):
@@ -138,50 +126,66 @@ def header(case):
     path = str(Path(case) / "lift.h")
     macros = subprocess.run([*c.command(), "-E", "-dM", path], capture_output=True, text=True, check=True).stdout
     bodies = dict(re.findall(r"^#define (\w+) ([^,\n]+)$", macros, re.M))
-    named = [n for n in bodies if n + "_LEN" in bodies]
+    sized = [n for n in bodies if n + "_LEN" in bodies]
     text = '#include "lift.h"\nCGEN_STORAGE\n'
-    text += "".join(f"const void *const at_{n} = {n};\nenum {{ len_{n} = {n}_LEN }};\n" for n in named)
-    with tempfile.TemporaryDirectory() as made:
-        (Path(made) / "views.c").write_text(text)
-        decls = c.load(Path(made) / "views.c", include=[INCLUDE, case]).ast.ext
+    text += "".join(f"const void *const at_{n} = {n};\nenum {{ len_{n} = {n}_LEN }};\n" for n in sized)
+    decls = load(case, "views.c", text).ast.ext
     at = {d.name[3:]: place(d.init) for d in decls if (d.name or "").startswith("at_")}
-    size = {
-        e.name[4:]: fold(e.value) for d in decls if isinstance(d.type, c_ast.Enum) for e in d.type.values.enumerators
-    }
-    return {name: (*at[name], size[name]) for name in at}
+    size = {e.name: fold(e.value) for d in decls if isinstance(d.type, c_ast.Enum) for e in d.type.values.enumerators}
+    return {name: (*at[name], size[f"len_{name}"]) for name in at}
 
 
-def views(unit, case):
+def named(case):
+    """The C of the lift in ``case`` with each view of its header an array of its length, so
+    that what reaches memory says through which view; and those views."""
+    found = header(case)
+    text = '#include "lift.h"\n'
+    text += "".join(f"#undef {n}\nextern uint8_t {n}[{n}_LEN];\n" for n in found)
+    return load(case, "named.c", text + (Path(case) / "lift.c").read_text()), found
+
+
+def views(unit, found):
     """What the C of ``unit`` names of memory: ``({storage: (numbers, bits)}, {view: (storage,
     offset, length)})``, a storage array a view of itself."""
     arrays = [d for d in unit.ast.ext if isinstance(d, c_ast.Decl) and isinstance(d.init, c_ast.InitList)]
     arrays = [d for d in arrays if not isinstance(d.type.type, c_ast.PtrDecl)]
     storage = {d.name: ([fold(x) for x in d.init.exprs], TYPES[type_of(d)][0]) for d in arrays}
-    found = {name: (name, 0, len(rows)) for name, (rows, _) in storage.items()}
-    return storage, found | {name: view for name, view in header(case).items() if view[0] in storage}
+    own = {name: (name, 0, len(rows)) for name, (rows, _) in storage.items()}
+    return storage, own | {name: view for name, view in found.items() if view[0] in storage}
 
 
-def starting(found, places):
-    """The views of ``found`` that start at the anchors ``places``: the storage itself for its
-    own name or where none does."""
-    at = {}
-    for name, (base, start, _) in found.items():
-        at.setdefault((base, start, name == base), set()).add(name)
-    return set().union(*(at.get(p, {p[0]}) for p in places))
+def seen(node, found):
+    """The views of ``found`` a C tree names."""
+    return {n.name for n in c.walk(node) if isinstance(n, c_ast.ID) and n.name in found}
+
+
+def stores(tree, found):
+    """The views the C of ``tree`` stores through, those of an index left out."""
+    to = (n.name if isinstance(n, c_ast.ArrayRef) else n for n in map(c.stored, c.walk(tree)) if n is not None)
+    return set().union(*(seen(n, found) for n in to))
+
+
+def overlap(one, two):
+    """Whether two views, ``(storage, offset, length)``, share bytes."""
+    return one[0] == two[0] and two[1] < one[1] + one[2] and one[1] < two[1] + two[2]
 
 
 def units(found, read, wrote):
-    """``({view: (unit, offset)}, {unit: (storage, offset, length, stored)})``: the views in use
-    that share bytes joined into one unit, named as its first view."""
+    """``({view: (unit, offset)}, {unit: (storage, offset, length, stored)})``: each view in use
+    its own unit unless it shares bytes with one stored through, which are joined into one
+    unit with it, named as its first view."""
+    used = sorted(read & set(found), key=lambda n: (*found[n][:2], -found[n][2], n))
+    shared = nx.Graph()
+    shared.add_nodes_from(used)
+    shared.add_edges_from(
+        (one, two) for one, two in combinations(used, 2) if {one, two} & wrote and overlap(found[one], found[two])
+    )
     where, made = {}, {}
-    last = None
-    for name in sorted(read & set(found), key=lambda n: (*found[n][:2], n.startswith(found[n][0]), -found[n][2])):
-        base, at, length = found[name]
-        if last is None or made[last][0] != base or at >= made[last][1] + made[last][2]:
-            last, made[name] = name, (base, at, length, False)
-        base, start, size, stored = made[last]
-        made[last] = (base, start, max(size, at + length - start), stored or name in wrote)
-        where[name] = (last, at - start)
+    for part in sorted(nx.connected_components(shared), key=lambda part: min(map(used.index, part))):
+        first = min(part, key=used.index)
+        size = max(found[n][1] + found[n][2] for n in part) - found[first][1]
+        made[first] = (*found[first][:2], size, bool(part & wrote))
+        where |= {name: (first, found[name][1] - found[first][1]) for name in part}
     return where, made
 
 
@@ -189,15 +193,15 @@ class Lift:  # pylint: disable=too-many-instance-attributes
     """The machine of the lift in directory ``case``: ``text`` and the ``data`` it is bound to."""
 
     def __init__(self, case):
-        self.unit = load(case)
-        self.storage, self.found = views(self.unit, case)
+        self.unit, found = named(case)
+        self.storage, self.found = views(self.unit, found)
         self.fields, self.params, self.cells, self.tables, self.rules = {}, {}, {IO: "[65536] @ v"}, {}, {}
         self.data, self.fn, self.fresh, self.consts, self.pointers, self.lane = {}, "", count(), {}, {}, {}
         self.kept, self.locals, self.bound, self.counted, self.turned = {}, {}, {}, {}, {}
         self.sizes = {name: (len(rows), bits // 8) for name, (rows, bits) in self.storage.items()}
         decls = [n for n in (*load(case, "lift.h").ast.ext, *self.unit.ast.ext) if isinstance(n, c_ast.Decl)]
         for node in decls:
-            if node.name not in self.storage and not isinstance(node.type, c_ast.FuncDecl):
+            if node.name not in self.found and not isinstance(node.type, c_ast.FuncDecl):
                 self.declare(node)
         self.where, self.made = self._memory()
         self._define(self.unit.functions)
@@ -205,16 +209,15 @@ class Lift:  # pylint: disable=too-many-instance-attributes
 
     def _memory(self):
         """Declare the tables and cells of the memory in use; where each view is, and the units."""
-        tree, storage = self.unit.ast, self.storage
-        rows = (anchors(n.name, storage) for n in c.walk(tree) if isinstance(n, c_ast.StructRef))
-        rest = {f"{base}_{at}": (base, at, len(storage[base][0]) - at) for base, at, _ in set().union(*rows)}
-        self.found |= rest
-        read = starting(self.found, anchors(tree, storage)) | set().union(*self.pointers.values())
-        where, made = units(self.found, read, starting(self.found, stores(tree, storage)))
+        bodies = [f.body for f in self.unit.functions]
+        read = set().union(*(seen(body, self.found) for body in bodies), *(set(v) for v, _ in self.pointers.values()))
+        where, made = units(self.found, read, set().union(*(stores(body, self.found) for body in bodies)))
         for name, (base, at, length, kept) in made.items():
-            numbers, bits = storage[base]
+            numbers, bits = self.storage[base]
             self.data[name] = numbers[at : at + length]
             (self.cells if kept else self.tables)[name] = f"[{length}]:{bits}" if kept else ""
+        for name, (to, offsets) in self.pointers.items():
+            self.tables[name] = " = " + " ".join(str(where[view][1] + at) for view, at in zip(to, offsets))
         return where, made
 
     def _define(self, defs):
@@ -291,11 +294,9 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             self.fields[node.type.name] = dict(zip((d.name for d in node.type.decls), at))
         elif isinstance(node.type, c_ast.Enum):
             self.consts.update((e.name, str(fold(e.value))) for e in node.type.values.enumerators)
-        elif isinstance(node.type, c_ast.ArrayDecl):
-            places = [place(x) for x in node.init.exprs]
-            self.tables[node.name] = " = " + " ".join(str(at) for _, at in places)
-            self.pointers[node.name] = [base for base, _ in places]
-        else:
+        elif isinstance(node.type, c_ast.ArrayDecl) and node.init is not None:
+            self.pointers[node.name] = tuple(zip(*(place(x) for x in node.init.exprs)))
+        elif not isinstance(node.type, c_ast.ArrayDecl):
             self.cells[node.name] = f":{TYPES[type_of(node)][0]}"
             self.data[node.name] = [fold(node.init) if node.init else 0]
 
@@ -320,13 +321,14 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         return f"{self.fn}_{kind}{next(self.fresh)}"
 
     def pointer(self, node, pre):
-        """``(unit, index)`` of a C expression that points into memory."""
-        if fixed(node, self.storage):
-            unit = self.where[min(starting(self.found, anchors(node, self.storage)) & set(self.where))][0]
-            return unit, str(place(node)[1] - self.made[unit][1])
+        """``(unit, index)`` of a C expression that points into memory through a view."""
         if isinstance(node, c_ast.Cast):
             return self.pointer(node.expr, pre)
-        sides = (node.left, node.right) if anchors(node.left, self.storage) else (node.right, node.left)
+        if isinstance(node, c_ast.ID) and node.name in self.where:
+            return self.where[node.name][0], str(self.where[node.name][1])
+        if not isinstance(node, c_ast.BinaryOp) or node.op not in "+-" or not seen(node, self.found):
+            raise Unbounded(f"{self.fn} reaches memory through no view at {node.coord}")
+        sides = (node.left, node.right) if seen(node.left, self.found) else (node.right, node.left)
         (unit, at), by = self.pointer(sides[0], pre), self.ex(sides[1], pre)
         return unit, plus(at, by) if node.op == "+" else f"({at} - {by})"
 
@@ -345,14 +347,16 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         name, out = node.name.name.name, self.temp()
         row, at = self.ex(node.name.subscript, pre), self.ex(node.subscript, pre)
         cases = []
-        for i, view in enumerate(self.pointers[name]):
-            unit = self.where[view][0]
-            cases.append((i, [("set", out, f"{unit}[(({name}[{i}] - {self.made[unit][1]}) + {at})]"), ("break",)]))
+        for i, view in enumerate(self.pointers[name][0]):
+            cases.append((i, [("set", out, f"{self.where[view][0]}[({name}[{i}] + {at})]"), ("break",)]))
         pre.append(("switch", row, cases))
         return out
 
     def place(self, node, pre):
         """The reference a C lvalue is."""
+        if isinstance(node, c_ast.UnaryOp):
+            unit, at = self.pointer(node.expr, pre)
+            return f"{unit}[{at}]"
         return self.var(self.fn, node.name) if isinstance(node, c_ast.ID) else self.ref(node, pre)
 
     def call(self, node, pre):
@@ -396,7 +400,11 @@ class Lift:  # pylint: disable=too-many-instance-attributes
         """The expression a C expression is, what must be done before it added to ``pre``."""
         if isinstance(node, c_ast.Constant):
             return str(fold(node))
-        if isinstance(node, (c_ast.ID, c_ast.ArrayRef, c_ast.StructRef)):
+        if (
+            isinstance(node, (c_ast.ID, c_ast.ArrayRef, c_ast.StructRef))
+            or isinstance(node, c_ast.UnaryOp)
+            and node.op == "*"
+        ):
             return self.place(node, pre)
         if isinstance(node, c_ast.ExprList):
             return [self.ex(n, pre) for n in node.exprs][-1]
@@ -481,7 +489,7 @@ class Lift:  # pylint: disable=too-many-instance-attributes
                 (getattr(c, "expr", None), [s for n in c.stmts or () for s in self.st(n)])
                 for c in node.stmt.block_items
             ]
-            return pre + [("switch", out, [(e if e is None else fold(e), body) for e, body in cases])]
+            return pre + [("switch", out, [(e if e is None else fold(e, self.consts), body) for e, body in cases])]
         if isinstance(node, c_ast.Return):
             value = [("set", f"{self.fn}_ret", self.ex(node.expr, pre))] if node.expr else []
             return pre + value + [("return",)]

@@ -15,15 +15,25 @@ Nothing here parses or runs C itself. The C is read by
 clang's tree as pycparser's `c_ast`), and the compiled C is built with deity-informant's
 own harness, `cgen/harness.c`, which records its device writes.
 
+## Memory
+
+The header names every piece of memory the C may reach as a view with a length. Before the C
+is read each view is declared an array of that length in place of the header's pointer into
+its storage, so clang's tree says through which view every access goes, and the machine's
+table or cell has the view's name and no more rows than the lifter proved. An access that
+goes through no view has no bound, and the lift is refused. A row outside a table or cell is
+an error when the machine runs.
+
 ## What becomes what
 
 | In the C | In the machine |
 | --- | --- |
-| a name of memory the C only reads, a constant array | a table, bound to its bytes |
-| a name of memory the C stores to, a variable | a cell, a lane a byte, bound to its bytes |
-| names that share bytes | one table or cell, named as the first of them |
-| a pointer the C moves from a name (a row accessor) | an index into the table or cell of the rest of the name's storage |
-| a table of pointers | a table of offsets, the name chosen by the row |
+| a view of the header the C only reads, a constant array | a table of the view's length, bound to its bytes |
+| a view the C stores through, a variable | a cell, a lane a byte, bound to its bytes |
+| views that share bytes with one stored through | one cell, named as the first of them |
+| a pointer the C moves from a view (a row accessor) | an index into the view's table or cell |
+| a table of pointers | a table of offsets, the view chosen by the row |
+| memory reached through no view | nothing: the lift is refused (`Unbounded`) |
 | a local variable, a parameter, a returned value | a cell |
 | the first parameter a function never stores to | the lane the function's trigger is raised in |
 | another such parameter of a function called at one place | what is passed there, where that is a number or a variable that fits it |

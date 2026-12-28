@@ -8,7 +8,7 @@ import pytest
 from wayward_eagle import c
 
 from unitracker_sm import Machine
-from unitracker_sm.lift import Lift, fold, load, main, place, reference, views
+from unitracker_sm.lift import Lift, Unbounded, fold, main, named, place, reference, units, views
 
 CASE = Path(__file__).parent / "lift"
 FRAMES = 400
@@ -38,7 +38,7 @@ def test_reference_is_the_c(lift):
 
 
 def test_c_names_storage_and_views():
-    storage, found = views(load(CASE), CASE)
+    storage, found = views(*named(CASE))
     assert storage["R2"] == ([3, 1, 4, 1], 8)
     assert storage["starts"] == ([0x1800, 0x1806], 16)
     assert found["R2"] == ("R2", 0, 4)
@@ -55,10 +55,37 @@ def test_memory_stored_to_is_a_cell_and_the_rest_tables(lift):
     assert lift.tables["parts"] == " = 0 0"
 
 
-def test_names_that_share_bytes_are_one(lift):
-    assert lift.where["table1"] == ("table0", 2)
-    assert "table1" not in lift.tables
-    assert len(lift.data["table0"]) == 8
+def test_views_never_stored_through_are_each_a_table(lift):
+    assert lift.where["table1"] == ("table1", 0) and lift.where["table0"] == ("table0", 0)
+    assert lift.data["table1"] == lift.data["table0"][2:6]
+
+
+FOUND = {"a": ("B", 0, 4), "b": ("B", 2, 4), "c": ("B", 5, 4), "d": ("B", 8, 2), "e": ("C", 0, 4)}
+
+
+def test_views_that_share_bytes_with_one_stored_through_are_one_unit():
+    where, made = units(FOUND, set(FOUND), {"b"})
+    assert where == {"a": ("a", 0), "b": ("a", 2), "c": ("a", 5), "d": ("d", 0), "e": ("e", 0)}
+    assert made == {"a": ("B", 0, 9, True), "d": ("B", 8, 2, False), "e": ("C", 0, 4, False)}
+
+
+def test_a_view_not_in_use_is_no_unit():
+    where, made = units(FOUND, {"a", "c"}, {"c"})
+    assert where == {"a": ("a", 0), "c": ("c", 0)}
+    assert made == {"a": ("B", 0, 4, False), "c": ("B", 5, 4, True)}
+
+
+@pytest.mark.parametrize(
+    "access",
+    ["((uint8_t *)0x1234)[R0[0]]", "*(uint8_t *)(uintptr_t)(0x1000 + R0[0])"],
+)
+def test_memory_reached_through_no_view_is_refused(access, tmp_path):
+    for name in ("lift.h", "lift.c"):
+        (tmp_path / name).write_text((CASE / name).read_text())
+    text = (tmp_path / "lift.c").read_text()
+    (tmp_path / "lift.c").write_text(text.replace("R0[0] = K_SPEED;", f"R0[0] = {access};"))
+    with pytest.raises(Unbounded, match="cgen_play reaches memory through no view"):
+        Lift(tmp_path)
 
 
 def test_a_trigger_is_left_only_where_control_divides(lift):

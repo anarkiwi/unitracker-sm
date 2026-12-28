@@ -34,6 +34,9 @@ To read a lift as a machine and hold it to its C:
 - [Measuring a machine](docs/measure.md): its size, control, kept state and repeats,
   beside the C: `python -m unitracker_sm.measure MACHINE.usm --c CASE`.
 
+- [A song there and back](docs/roundtrip.md): where the rows of a machine's tables go
+  (`python -m unitracker_sm.flows`), and a GoatTracker 2 song read back out of its machine.
+
 ## Tests
 
     black --check . && pylint unitracker_sm tests
