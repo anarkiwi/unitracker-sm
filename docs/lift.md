@@ -33,6 +33,7 @@ own harness, `cgen/harness.c`, which records its device writes.
 | `if`, `&&`, `||`, `?:` | a trigger with a rule for each side that does anything |
 | `switch` | a trigger with a rule a case, each raising the case's trigger |
 | a loop | a trigger whose rule ends by raising it |
+| a loop that only counts a variable through known numbers | a trigger of its body, raised once in the lane of each number, the variable the lane |
 | control left only at its end | its trigger raised where it stands, what follows after it in the same rule |
 | `break`, `continue`, `goto`, a label, and control one of them leaves | a raise of the trigger what follows is under |
 | `return` | a rule that raises nothing more |
@@ -52,6 +53,12 @@ it does:
 - a value stored to a cell that only the next effect reads, once, is written where it is
   read, narrowed to the cell's bits unless it is known to fit;
 - a cell nothing reads goes, with the stores to it.
+
+A loop only counts where its variable starts at a number, is stepped by one statement and
+tested against numbers, nothing else in the function stores to it or reads it, and control
+leaves its body only at the end; inside another such loop it stays a loop
+(`unitracker_sm.counted`). The voices of a player are such a
+loop, so a frame's rule raises the voice's trigger in lane 0, 1 and 2.
 
 `--check` holds the shrunk machine to the C.
 
