@@ -128,6 +128,18 @@ class Move:
             self.rates.add(sign)
 
 
+def evaluate(node, read=None, lane=0):
+    """The value of an expression, its references as ``read`` gives them in ``lane``."""
+    if isinstance(node, Token):
+        return number(node)
+    if node.data == "ref":
+        return read(node, lane)
+    if node.data in UNARY:
+        return int(UNARY[node.data](evaluate(node.children[0], read, lane)))
+    left, kind, right = split(node)
+    return int(BINARY[kind](evaluate(left, read, lane), evaluate(right, read, lane)))
+
+
 class Machine:
     """A machine of the text ``source``, its unbound tables given by name in ``tables``."""
 
@@ -171,14 +183,7 @@ class Machine:
 
     def value(self, node, lane):
         """The value of an expression in ``lane``."""
-        if isinstance(node, Token):
-            return number(node)
-        if node.data == "ref":
-            return self._read(node, lane)
-        if node.data in UNARY:
-            return int(UNARY[node.data](self.value(node.children[0], lane)))
-        left, kind, right = split(node)
-        return int(BINARY[kind](self.value(left, lane), self.value(right, lane)))
+        return evaluate(node, self._read, lane)
 
     def _read(self, node, lane):
         name, parts = node.children[0], {p.data: p.children[0] for p in node.children[1:]}

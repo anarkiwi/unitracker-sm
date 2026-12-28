@@ -80,6 +80,53 @@ def test_a_trigger_raised_from_two_places_keeps_its_rules():
     assert "on b if n==2" in same(text)
 
 
+STEP = OUT + "on frame: n = n + 1; !pick; out = n\n"
+
+
+def test_rules_with_the_same_effects_in_turn_are_one_rule():
+    small = same(STEP + "on pick if n == 2: n = 9\non pick if n == 4: n = 9\non pick if n == 5: n = 0", frames=30)
+    assert small.count("on pick") == 2 and "n==2|n==4" in small
+
+
+def test_a_rule_before_one_with_its_effects_and_no_condition_goes():
+    small = same(STEP + "on pick if n == 2: n = 9\non pick: n = 9")
+    assert "n==2" not in small
+
+
+def test_a_last_rule_with_no_effect_goes():
+    small = same(STEP + "on pick if n == 2: n = 9\non pick if n == 3:\non pick:", frames=12)
+    assert small.count("on pick") == 1
+
+
+def test_a_rule_with_no_effect_before_one_with_some_stays():
+    small = same(STEP + "on pick if n == 2:\non pick: n = n + 1", frames=12)
+    assert small.count("on pick") == 2
+
+
+def test_a_trigger_left_with_no_rule_goes_with_its_raises():
+    small = same(STEP + "on pick if 0: n = 9")
+    assert "pick" not in small
+
+
+def test_a_trigger_that_never_had_a_rule_stays_an_error():
+    assert "!trap" in shrink(OUT + "on frame if n == 9: !trap\non frame: n = n + 1; out = n")
+
+
+def test_a_condition_that_reads_nothing_is_what_it_comes_to():
+    small = same(STEP + "on pick if 3 - 3: n = 9\non pick if 2 > 1: n = n + 2\non pick: n = 0")
+    assert "n = 9" not in small and "n = 0" not in small and "if" not in small
+
+
+def test_a_truth_compared_with_nothing_is_itself():
+    small = same(OUT + "on frame: n = n + 1; out = ((n > 2) != 0) & ((n < 5) != 0)")
+    assert "out = n>2&n<5" in small
+
+
+def test_the_rules_of_a_trigger_nothing_raises_go():
+    small = same(OUT + "on frame: n = n + 1; out = n\non lost: n = 0; !more\non more: n = 1")
+    assert "lost" not in small and "more" not in small
+
+
 def test_passes_say_when_nothing_is_left_to_do():
     machine = Shrink(OUT + "on frame: n = n + 1; out = n")
     assert not (machine.chain() or machine.alias() or machine.forward() or machine.dead())

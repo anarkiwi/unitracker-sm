@@ -384,7 +384,10 @@ class Lift:  # pylint: disable=too-many-instance-attributes
             pre.append(("if", self.ex(node.cond, pre), *sides))
             return out
         first, rest = self.ex(node.left, pre), []
-        rest.append(("set", out, f"({self.ex(node.right, rest)} != 0)"))
+        second = self.ex(node.right, rest)
+        if not rest and "[" not in second:
+            return f"(({first} != 0) {node.op[0]} ({second} != 0))"
+        rest.append(("set", out, f"({second} != 0)"))
         pre.append(("set", out, str(int(node.op == "||"))))
         pre.append(("if", first, *((rest, []) if node.op == "&&" else ([], rest))))
         return out

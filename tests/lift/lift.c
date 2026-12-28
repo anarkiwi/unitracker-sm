@@ -69,7 +69,7 @@ void cgen_play(uint8_t a) {
   R0[0] = K_SPEED;
   for (uint8_t v3 = 0; v3 != 2; v3++) {
     uint8_t v9 = counter0[v3];
-    while (v9 != 0 && v9 < 0x80) {
+    while (v9 != 0 && K0[v3] < 0x80) {
       v9 = v9 - 1;
       if (v9 == 1) {
         break;
