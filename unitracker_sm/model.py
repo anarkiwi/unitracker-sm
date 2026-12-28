@@ -213,8 +213,8 @@ class Machine:
             self.fuel -= 1
             if self.fuel < -self.budget:
                 raise RecursionError(f"{trigger} does not end")
+            effects = next((e for cond, e in rules if self._fires(trigger, cond, lane)), ())
             trigger = None
-            effects = next((e for cond, e in rules if cond is None or self.value(cond, lane)), ())
             for effect in effects[:-1]:
                 self._effect(effect, lane)
             if effects and effects[-1].data == "emit":
@@ -222,6 +222,10 @@ class Machine:
                 lane = lane if index is None else index
             elif effects:
                 self._effect(effects[-1], lane)
+
+    def _fires(self, _, cond, lane):
+        """Whether a rule of a trigger with condition ``cond`` fires in ``lane``."""
+        return cond is None or self.value(cond, lane)
 
     @property
     def budget(self):
