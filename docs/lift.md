@@ -59,6 +59,10 @@ it does:
   of a `switch` that share a body are;
 - a last rule with no effect goes, and a trigger left with no rule goes with its raises;
 - the rules of a trigger nothing raises go;
+- a value stored to a cell at one place is written where it is read, if every read is later
+  in that rule or under the triggers raised there, nothing else raises those, and nothing the
+  value is of is stored there; a value read more than once only where it is a number or one
+  reference;
 - a cell nothing reads goes, with the stores to it.
 
 A loop only counts where its variable starts at a number, is stepped by one statement and

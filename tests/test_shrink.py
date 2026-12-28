@@ -39,7 +39,7 @@ def test_a_forwarded_value_is_narrowed_only_where_it_may_not_fit(value, kept):
     "rule",
     [
         "on frame: t = n; n = n + 1; out = t",
-        "on frame: t = n; out = t + t",
+        "on frame: t = n * 2; out = t + t",
         "on frame: t = n; out = t; n = t + 1",
     ],
 )
@@ -78,6 +78,40 @@ def test_a_trigger_raised_from_two_places_keeps_its_rules():
         OUT + "on frame: n = n + 1; !a; !b\non a if n == 1: out = 1\non a: !b\non b if n == 2: out = 2\non b: out = 3"
     )
     assert "on b if n==2" in same(text)
+
+
+def test_a_reference_stored_once_is_put_at_each_read():
+    small = same(OUT + "cell t\non frame: n = n + 1; t = n; out = t + t")
+    assert "cell t" not in small and "out = n+n" in small
+
+
+def test_a_value_stored_once_is_put_under_the_triggers_raised_after():
+    text = OUT + "cell t:16\non frame: n = n + 1; t = n * 300; !low\non low if n > 2: out = t >> 8\non low: out = 0"
+    small = same(text)
+    assert "cell t" not in small and "out = (n*300&65535)>>8" in small
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        "on frame: n = n + 1; t = n * 3; !low\non low: n = n + 1; out = t",
+        "on frame: n = n + 1; t = n * 3; !low; n = 0\non low: out = t",
+        "on frame: n = n + 1; !low; t = n * 3; !low\non low: out = t",
+        "on frame: n = n + 1; t = n * 3; !low\non low if t < 9: out = t\non low: out = 0",
+        "on frame: n = n + 1; !low; t = n * 3\non low: out = t",
+        "on frame: n = n + 1; t = t + n * 3; out = t",
+    ],
+)
+def test_a_value_that_may_have_changed_by_its_read_keeps_its_cell(rules):
+    assert "cell t" in same(OUT + "cell t\n" + rules)
+
+
+def test_a_value_of_the_lane_is_not_put_under_a_raise_in_another_lane():
+    text = "table room = 0 0 0 0\ncell out[2] @ 0xD400 + v\ncell t\ncell n\non frame: n = n + 1; !voice[0]; !voice[1]\n"
+    kept = same(text + "on voice: t = v + n; !other[1 - v]\non other: out = t")
+    assert "cell t" in kept
+    gone = same(text + "on voice: t = n * 2; !other[1 - v]\non other: out = t")
+    assert "cell t" not in gone
 
 
 STEP = OUT + "on frame: n = n + 1; !pick; out = n\n"

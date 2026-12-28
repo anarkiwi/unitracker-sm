@@ -2,10 +2,11 @@
 
 from collections import Counter
 
+import networkx as nx
 from lark import Lark, Token, Tree
 from lark.reconstruct import Reconstructor
 
-from .model import FRAME, GRAMMAR, INIT, evaluate
+from .model import FRAME, GRAMMAR, INIT, LANE, evaluate
 
 PARSER = Lark(GRAMMAR, parser="lalr", maybe_placeholders=False)
 PRINTER = Reconstructor(PARSER)
@@ -93,16 +94,82 @@ class Shrink:
                     continue
                 if read[name] != 1 or reads(after)[name] != 1:
                     continue
-                value, bits = store.children[1], self.bits(name)
-                if not self.fits(value, bits):
-                    value = Tree("band", [value, Token("NUMBER", str((1 << bits) - 1))])
-                for node in after.iter_subtrees():
-                    node.children = [
-                        value if isinstance(k, Tree) and k.data == "ref" and k.children == [name] else k
-                        for k in node.children
-                    ]
+                self.put(name, store.children[1], [after])
                 rule.children.remove(store)
                 return True
+        return done
+
+    def put(self, name, value, nodes):
+        """Write ``value``, narrowed to cell ``name`` where it may not fit, for each read of
+        the cell in ``nodes``."""
+        if not self.fits(value, self.bits(name)):
+            value = Tree("band", [value, Token("NUMBER", str((1 << self.bits(name)) - 1))])
+        for node in (n for top in nodes for n in top.iter_subtrees()):
+            node.children = [
+                value if isinstance(k, Tree) and k.data == "ref" and k.children == [name] else k for k in node.children
+            ]
+
+    def laned(self, value):
+        """Whether a value is another in another lane."""
+        refs = [value] if value.data == "ref" else value.find_data("ref")
+        return any(head(r) == LANE or len(r.children) == 1 and "lanes" in self.cells.get(head(r), ()) for r in refs)
+
+    def raised(self):
+        """``(rules, raises, graph)``: the rules of each trigger, how often each raises each
+        other, and that as a graph."""
+        rules = self.triggered()
+        raises = {name: Counter(head(e) for r in found for e in r.find_data("emit")) for name, found in rules.items()}
+        graph = nx.DiGraph()
+        graph.add_weighted_edges_from(
+            (name, to, sites) for name, found in raises.items() for to, sites in found.items()
+        )
+        return rules, raises, graph
+
+    @staticmethod
+    def below(rule, at, rules, raises, graph):
+        """The effects of a rule after its effect ``at`` with the rules of the triggers raised
+        there and under them, if nothing else raises those; else None."""
+        after = effects(rule)[at + 1 :]
+        first = Counter(head(e) for e in after if e.data == "emit")
+        under = set(first).union(*(nx.descendants(graph, to) for to in first if to in graph))
+        if under & {str(rule.children[0]), INIT, FRAME}:
+            return None
+        inside = {to: first[to] + sum(raises[up][to] for up in under & set(raises)) for to in under}
+        if any(graph.in_degree(to, "weight") != sites for to, sites in inside.items()):
+            return None
+        return [*after, *(r for to in under for r in rules.get(to, ()))]
+
+    def inline(self):
+        """Put the value of a cell stored at one place where it is read, if every read follows
+        the store with nothing the value is of stored between: the reads are later in the
+        store's rule or under the triggers raised there, which nothing else raises. A value
+        read more than once is put only where it is a number or one reference; whether any
+        was."""
+        read, stored = reads(self.tree), Counter(head(n) for n in self.tree.find_data("assign"))
+        flow, done = self.raised(), False
+        for rule in self.kind("rule"):
+            for at, store in enumerate(effects(rule)):
+                name, value = head(store), store.children[-1]
+                if store.data != "assign" or not self.plain(name) or stored[name] != 1:
+                    continue
+                leaf = isinstance(value, Token) or value.data == "ref"
+                if not (read[name] == 1 or read[name] and leaf) or isinstance(value, Tree) and reads(value)[name]:
+                    continue
+                nodes = self.below(rule, at, *flow)
+                if nodes is None or read[name] != sum(reads(n)[name] for n in nodes):
+                    continue
+                kinds = {
+                    kind: [n for top in nodes for n in (top, *top.find_data(kind)) if n.data == kind]
+                    for kind in ("assign", "emit")
+                }
+                changed = {head(n) for n in kinds["assign"]}
+                lanes = any(len(e.children[0].children) > 1 for e in kinds["emit"])
+                if isinstance(value, Tree) and (changed & set(reads(value)) or lanes and self.laned(value)):
+                    continue
+                self.put(name, value, nodes)
+                rule.children.remove(store)
+                done = True
+                break
         return done
 
     def alias(self):
@@ -225,6 +292,7 @@ class Shrink:
             or self.chain()
             or self.alias()
             or self.forward()
+            or self.inline()
             or self.dead()
         ):
             pass
