@@ -3,7 +3,7 @@
 # pylint: disable=missing-function-docstring
 
 import pytest
-from wayward_eagle import c
+from c_clearly import c
 
 from unitracker_sm.counted import counted
 from unitracker_sm.lift import fold

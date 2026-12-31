@@ -9,7 +9,7 @@ description = "Event-driven state machines of tracker players as tables, cells a
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["lark>=1.2", "lizard>=1.17", "networkx>=3.2", "numpy>=1.26", "tqdm>=4.66", "wayward-eagle>=0.10.1"]
+dependencies = ["lark>=1.2", "lizard>=1.17", "networkx>=3.2", "numpy>=1.26", "tqdm>=4.66", "c-clearly @ https://github.com/anarkiwi/c-clearly/archive/58ebc75c42fdac987171811f7fa315c98db28956.zip"]
 
 [project.optional-dependencies]
 check = ["deity-informant>=0.99.1"]

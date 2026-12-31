@@ -15,7 +15,7 @@ import networkx as nx
 import numpy as np
 from pycparser import c_ast
 from tqdm import tqdm
-from wayward_eagle import c
+from c_clearly import c
 
 from .counted import counted
 from .model import LANE, Machine
@@ -111,7 +111,7 @@ class Unbounded(ValueError):
 
 def load(case, name="lift.c", text=None):
     """The C file ``name`` of the lift in directory ``case``, or the C ``text`` beside it, read
-    by wayward-eagle's clang."""
+    by c-clearly's clang."""
     with tempfile.TemporaryDirectory() as made:
         path = Path(case) / name
         if text is not None:
