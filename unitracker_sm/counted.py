@@ -1,7 +1,7 @@
 """The loops of a C function that only count: each turn the same body for the next number."""
 
 from pycparser import c_ast
-from wayward_eagle import c
+from c_clearly import c
 
 LOOPS = (c_ast.For, c_ast.While, c_ast.DoWhile)
 #: The most turns a counter of a byte takes without coming round.

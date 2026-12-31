@@ -12,7 +12,7 @@ import numpy as np
 from lark import Token, Tree
 from pycparser import c_ast
 from tqdm import tqdm
-from wayward_eagle import c
+from c_clearly import c
 
 from .corpus import AXES, INFO, ROLES, SOURCE, measure_case
 from .lift import load

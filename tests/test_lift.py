@@ -5,7 +5,7 @@
 from pathlib import Path
 
 import pytest
-from wayward_eagle import c
+from c_clearly import c
 
 from unitracker_sm import Machine
 from unitracker_sm.lift import Lift, Unbounded, fold, main, named, place, reference, units, views
